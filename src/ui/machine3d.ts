@@ -73,14 +73,21 @@ function extrudeSide(profile: [number, number][], side: StationSide, mat: THREE.
   let x = side.left;
   segs.forEach((g, i) => {
     const gap = segs.length > 1 ? 0.3 : 0;
-    out.push(extrude(profile, x + (i ? gap : 0), x + g.length - (i < segs.length - 1 ? gap : 0), mat));
-    if (g.hornLength && g.hornHeight > 0) {
-      const horn = clipBelow(profile, g.hornHeight);
-      if (horn.length >= 3) {
-        const [h0, h1] = g.hornLength < 0 ? [x + g.hornLength, x] : [x + g.length, x + g.length + g.hornLength];
-        out.push(extrude(horn, h0, h1, mat));
+    const x0 = x + (i ? gap : 0);
+    const x1 = x + g.length - (i < segs.length - 1 ? gap : 0);
+    const h = Math.min(Math.abs(g.hornLength), g.length - 1);
+    const horn = g.hornLength && g.hornHeight > 0 ? clipBelow(profile, g.hornHeight) : [];
+    if (h > 0 && horn.length >= 3) {
+      // Horn segment: the full length is at the tip; the body above the
+      // horn height is shorter by the horn length (on the horn's side).
+      if (g.hornLength < 0) {
+        out.push(extrude(horn, x0, x0 + h, mat));
+        out.push(extrude(profile, x0 + h, x1, mat));
+      } else {
+        out.push(extrude(profile, x0, x1 - h, mat));
+        out.push(extrude(horn, x1 - h, x1, mat));
       }
-    }
+    } else out.push(extrude(profile, x0, x1, mat));
     x += g.length;
   });
   return out;

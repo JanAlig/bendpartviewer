@@ -1867,3 +1867,8 @@ dialog.plan-dlg {
   margin-top: 0;
   text-align: right;
 }
+
+.plan-svg .seg.cut {
+  fill: var(--bg);
+  stroke: none;
+}

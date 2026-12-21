@@ -58,7 +58,10 @@ export interface GaugeFinger {
 /** One tool segment placed in a station (left to right). */
 export interface StationSegment {
   length: number;
-  /** Horn segment: the tip part reaches `hornLength` mm beyond the segment (negative = to the left). */
+  /**
+   * Horn segment: `length` is the length at the tip; the body above
+   * `hornHeight` is shorter by |hornLength| on the horn's side (negative = left).
+   */
   hornLength: number;
   hornHeight: number;
   /** Tool cabinet the segment comes from (e.g. "Manual", "MTC-Auto"), if given. */

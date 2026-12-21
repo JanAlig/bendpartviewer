@@ -68,10 +68,13 @@ function drawing(info: SetupInfo, bedLength: number | null, activeStation: strin
       const auto = isAutoCabinet(g.cabinet);
       out += `<rect x="${x0}" y="${y}" width="${w}" height="${h}" class="seg ${kind} ${on ? "on" : ""} ${auto ? "auto" : ""}"><title>${fmt(g.length, 0)} mm${g.cabinet ? ` · ${esc(g.cabinet)}` : ""}</title></rect>`;
       if (g.hornLength) {
-        const hx0 = g.hornLength < 0 ? sx(x + g.hornLength) : sx(x + g.length);
-        const hw = Math.abs(sx(x + Math.abs(g.hornLength)) - sx(x));
-        const hy = kind === "up" ? y + h - 12 : y;
-        out += `<rect x="${hx0}" y="${hy}" width="${hw}" height="12" class="seg horn ${on ? "on" : ""}"/>`;
+        // Horn: inside the segment at the tip; the body above is shorter there.
+        const hl = Math.min(Math.abs(g.hornLength), g.length);
+        const hx0 = g.hornLength < 0 ? x0 : sx(x + g.length - hl);
+        const hw = Math.abs(sx(x + hl) - sx(x));
+        const hy = kind === "up" ? y : y + h - 12;
+        out += `<rect x="${hx0}" y="${hy}" width="${hw}" height="${h - 12}" class="seg cut"/>`;
+        out += `<rect x="${hx0}" y="${kind === "up" ? y + h - 12 : y}" width="${hw}" height="12" class="seg horn ${on ? "on" : ""}"/>`;
       }
       if (w > 26) out += `<text x="${x0 + w / 2}" y="${y + h / 2 + 4}" class="len" text-anchor="middle">${fmt(g.length, 0)}</text>`;
       x += g.length;
