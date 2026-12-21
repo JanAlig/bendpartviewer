@@ -10,6 +10,7 @@ const P: Record<string, string> = {
   refnext: '<path d="M4 20h16" stroke-width="2.6"/><path d="M7 15a6 6 0 0 1 10-4.5"/><path d="m17 6.5v4h-4"/>',
   program: '<path d="M4 6h16M4 12h10M4 18h7"/><path d="m15 15 3 3 4-5" stroke-width="2.2"/>',
   flip: '<path d="M3 12h18" stroke-dasharray="2 2.5"/><path d="M7 9V5h10v4M7 15v4h10v-4"/><path d="m17 5 2.5 2M17 19l2.5-2"/>',
+  plan: '<rect x="3" y="4" width="18" height="16" rx="1.5"/><path d="M3 10h18M3 15h18M9 4v6M14 4v6M7 15v5M12 15v5M17 15v5"/>',
   check: '<path d="m5 12.5 4.5 4.5L19 7.5"/>',
   punch: '<path d="M7 3h10v6h-3v6l-2 4-2-4V9H7z"/>',
   die: '<path d="M3 19V9h6l3 5 3-5h6v10z"/>',

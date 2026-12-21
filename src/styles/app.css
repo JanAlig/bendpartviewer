@@ -1589,3 +1589,236 @@ svg.bed text {
   color: var(--text-dim);
   margin-top: 2px;
 }
+
+/* ---------- setup plan ---------- */
+
+dialog.plan-dlg {
+  width: min(1240px, 96vw);
+  max-height: 92vh;
+}
+
+.plan-body {
+  overflow: auto;
+}
+
+.plan-tabs {
+  margin-bottom: 10px;
+}
+
+.plan-tabs small {
+  color: var(--text-faint);
+  font-weight: 500;
+}
+
+.plan-svg {
+  width: 100%;
+  height: auto;
+  font-family: var(--font);
+}
+
+.plan-svg .bed-all {
+  fill: var(--elev);
+}
+
+.plan-svg .bed-zoom {
+  fill: var(--border-strong);
+}
+
+.plan-svg .ax,
+.plan-svg .pos {
+  font-size: 11px;
+  fill: var(--text-dim);
+  font-variant-numeric: tabular-nums;
+}
+
+.plan-svg .row {
+  font-size: 12px;
+  font-weight: 650;
+  fill: var(--text-dim);
+}
+
+.plan-svg .seg {
+  fill: var(--panel-2);
+  stroke: var(--text-dim);
+  stroke-width: 1;
+}
+
+.plan-svg .seg.on {
+  stroke: var(--accent);
+  stroke-width: 1.6;
+}
+
+.plan-svg .seg.auto {
+  fill: rgba(90, 169, 255, 0.38);
+}
+
+.plan-svg .seg.horn {
+  fill: rgba(255, 138, 31, 0.35);
+  stroke: #ff8a1f;
+}
+
+.plan-svg .seg.ext {
+  fill: var(--elev);
+  stroke-dasharray: 3 2;
+}
+
+.plan-svg .len {
+  font-size: 12px;
+  font-weight: 700;
+  fill: var(--text);
+}
+
+.plan-svg .dim {
+  stroke: var(--text-faint);
+  stroke-width: 1;
+}
+
+.plan-svg .no {
+  fill: var(--elev);
+  stroke: var(--text-dim);
+}
+
+.plan-svg .no.on {
+  fill: var(--accent);
+  stroke: var(--accent);
+}
+
+.plan-svg .no-t {
+  font-size: 11px;
+  font-weight: 800;
+  fill: var(--text);
+}
+
+.plan-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  margin: 6px 0 12px;
+  font-size: 12px;
+  color: var(--text-dim);
+}
+
+.plan-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.seg-sw {
+  width: 18px;
+  height: 11px;
+  border: 1px solid var(--text-dim);
+  background: var(--panel-2);
+}
+
+.seg-sw.auto {
+  background: rgba(90, 169, 255, 0.38);
+}
+
+.seg-sw.horn {
+  background: rgba(255, 138, 31, 0.35);
+  border-color: #ff8a1f;
+}
+
+.plan-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.plan-table th {
+  text-align: left;
+  font-size: 11px;
+  color: var(--text-faint);
+  font-weight: 650;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border-strong);
+}
+
+.plan-table td {
+  padding: 7px 8px;
+  border-bottom: 1px solid var(--border);
+  vertical-align: top;
+}
+
+.plan-table td.num,
+.plan-table td.segs {
+  font-variant-numeric: tabular-nums;
+}
+
+.plan-table tr.on td {
+  background: var(--accent-soft);
+}
+
+.plan-table .seq {
+  display: inline-grid;
+  place-items: center;
+  min-width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  background: var(--elev);
+  font-weight: 700;
+}
+
+.badge.auto {
+  background: rgba(90, 169, 255, 0.18);
+  color: var(--bend-up);
+}
+
+.plan-btn {
+  margin-top: 10px;
+  width: 100%;
+  justify-content: center;
+}
+
+.finger-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.finger-cell small {
+  font-size: 11px;
+  color: var(--text-faint);
+}
+
+.prog-big.sm {
+  font-size: 24px;
+  color: #ff8a1f;
+}
+
+@media print {
+  body.print-plan .topbar,
+  body.print-plan .body,
+  body.print-plan .statusbar {
+    display: none !important;
+  }
+
+  body.print-plan dialog.plan-dlg {
+    position: static;
+    width: 100%;
+    max-height: none;
+    box-shadow: none;
+    border: 0;
+  }
+
+  body.print-plan dialog.plan-dlg .dlg-head .row {
+    display: none;
+  }
+}
+
+@media print {
+  html,
+  body {
+    height: auto;
+    overflow: visible;
+  }
+}
+
+.fold-bar .prog-only {
+  display: none;
+}
+
+.workspace[data-mode="program"] .fold-bar .prog-only {
+  display: grid;
+}

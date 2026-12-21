@@ -45,6 +45,9 @@ const DIRS: Record<ViewPreset, THREE.Vector3> = {
   machine: new THREE.Vector3(-0.85, -1, 0.42),
 };
 
+const rigidToMatrix = (p: { r: number[]; t: number[] }) =>
+  new THREE.Matrix4().set(p.r[0], p.r[1], p.r[2], p.t[0], p.r[3], p.r[4], p.r[5], p.t[1], p.r[6], p.r[7], p.r[8], p.t[2], 0, 0, 0, 1);
+
 export class View3D {
   readonly renderer: THREE.WebGLRenderer;
   private labels: CSS2DRenderer;
@@ -219,28 +222,84 @@ export class View3D {
       }
       return;
     }
+    const machine = this.ensureMachine(program, step);
+    if (machine.created) reframe = true;
+    const p = step.poseAt(q);
+    const positions = this.model.positionsAt(step.progressAt(q));
+    this.placePart(rigidToMatrix(p), positions, final);
+    this.machine!.setPunch(step.punchAt(q) ?? this.flattenContact(positions, p.r, p.t, q));
+    if (reframe) this.frame("machine", false);
+  }
+
+  /**
+   * Between two program steps: the operator takes the part out (up and
+   * towards the front), turns it as needed and puts it back in for `to`.
+   * k = 0..1.
+   */
+  setProgramTransition(program: Program, from: ProgramStep, to: ProgramStep, k: number, final = false): void {
+    if (!this.model) return;
+    // The shape does not change while the part is handled: update it once.
+    const reshape = this.machineStep !== to || final;
+    this.ensureMachine(program, to);
+    const positions = this.model.positionsAt(to.progressAt(0));
+    const A = rigidToMatrix(from.poseAt(1));
+    const B = rigidToMatrix(to.poseAt(0));
+    // Centre of the part (part coordinates).
+    const c = new THREE.Vector3();
+    let n = 0;
+    for (const a of positions)
+      for (let i = 0; i < a.length; i += 3) {
+        c.x += a[i];
+        c.y += a[i + 1];
+        c.z += a[i + 2];
+        n++;
+      }
+    c.divideScalar(Math.max(n, 1));
+    const box = new THREE.Box3();
+    for (const a of positions) for (let i = 0; i < a.length; i += 3) box.expandByPoint(new THREE.Vector3(a[i], a[i + 1], a[i + 2]));
+    const size = box.getSize(new THREE.Vector3()).length();
+    const cA = c.clone().applyMatrix4(A);
+    const cB = c.clone().applyMatrix4(B);
+    const lift = new THREE.Vector3(0, 60 + size * 0.25, 60 + size * 0.45); // up and towards the operator
+    const qa = new THREE.Quaternion().setFromRotationMatrix(A);
+    const qb = new THREE.Quaternion().setFromRotationMatrix(B);
+    const ease = (x: number) => (x <= 0 ? 0 : x >= 1 ? 1 : x * x * (3 - 2 * x));
+    const out = ease(k / 0.28);
+    const turn = ease((k - 0.22) / 0.56);
+    const back = ease((k - 0.72) / 0.28);
+    const centre = cA.clone().lerp(cB, turn).addScaledVector(lift, out * (1 - back));
+    const rot = qa.clone().slerp(qb, turn);
+    const m = new THREE.Matrix4().compose(new THREE.Vector3(), rot, new THREE.Vector3(1, 1, 1));
+    const rc = c.clone().applyMatrix4(m);
+    m.setPosition(centre.sub(rc));
+    this.placePart(m, reshape ? positions : null, true);
+    this.machine!.setPunch(this.model.thickness + PUNCH_LIFT);
+  }
+
+  private ensureMachine(program: Program, step: ProgramStep): { created: boolean } {
+    let created = false;
     if (!this.machine || this.machineProgram !== program) {
       this.leaveMachine();
-      this.machine = new MachineScene(program, this.model.thickness, this.tools);
+      this.machine = new MachineScene(program, this.model!.thickness, this.tools);
       this.machineProgram = program;
       this.scene.add(this.machine.group);
       for (const tag of this.tags) tag.obj.visible = false;
-      reframe = true;
+      created = true;
     }
     if (this.machineStep !== step) {
       this.machine.setStep(step);
       this.machineStep = step;
     }
-    const p = step.poseAt(q);
-    const r = p.r;
-    const pose = new THREE.Matrix4().set(r[0], r[1], r[2], p.t[0], r[3], r[4], r[5], p.t[1], r[6], r[7], r[8], p.t[2], 0, 0, 0, 1);
+    return { created };
+  }
+
+  /** Part pose in machine coordinates and its current shape. */
+  private placePart(pose: THREE.Matrix4, positions: Float32Array[] | null, final: boolean): void {
     this.root.matrixAutoUpdate = false;
     this.root.matrix.multiplyMatrices(MACHINE_TO_VIEW, pose);
     this.root.updateMatrixWorld(true);
-    const positions = this.model.positionsAt(step.progressAt(q));
-    this.updatePositions(positions, final);
-    this.machine.setPunch(step.punchAt(q) ?? this.flattenContact(positions, p.r, p.t, q));
-    if (reframe) this.frame("machine", false);
+    if (positions) this.updatePositions(positions, final);
+    else this.needsRender = true;
   }
 
   /** Flattening tool (hem close): punch on the highest point of the part over the die. */

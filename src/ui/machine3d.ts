@@ -8,7 +8,7 @@
 import * as THREE from "three";
 import { CSS2DObject } from "three/addons/renderers/CSS2DRenderer.js";
 import type { Program, ProgramStep } from "../core/program.ts";
-import type { ToolStation } from "../core/model.ts";
+import type { StationSide, ToolStation } from "../core/model.ts";
 import { fmt } from "../i18n.ts";
 import { dieOpening, type ToolLibrary } from "../core/tools.ts";
 
@@ -27,8 +27,6 @@ interface StationTools {
   dieH: number;
   /** Die width at the top (for labels and framing). */
   width: number;
-  /** True if the shapes come from the BySoft library. */
-  real: boolean;
 }
 
 function stationTools(s: ToolStation, t: number, tools: ToolLibrary | null): StationTools {
@@ -45,20 +43,43 @@ function stationTools(s: ToolStation, t: number, tools: ToolLibrary | null): Sta
     punchH: Math.max(...punch.map((q) => q[1])),
     dieH: -Math.min(...die.map((q) => q[1])),
     width: low?.kind === "lower" ? span(die, 0) : width,
-    real: !!(up || low),
   };
 }
 
-/** Extrudes the tool segments of a station, with a small joint between them. */
-function extrudeSegments(profile: [number, number][], left: number, length: number, segments: number[], mat: THREE.Material): THREE.Mesh[] {
-  const total = segments.reduce((a, b) => a + b, 0);
-  if (segments.length < 2 || Math.abs(total - length) > 0.5) return [extrude(profile, left, left + length, mat)];
-  const out: THREE.Mesh[] = [];
-  let x = left;
-  for (const l of segments) {
-    out.push(extrude(profile, x + 0.25, x + l - 0.25, mat));
-    x += l;
+/** Part of a profile below height `h` (for the horns of horn segments). */
+function clipBelow(profile: [number, number][], h: number): [number, number][] {
+  const out: [number, number][] = [];
+  for (let i = 0; i < profile.length; i++) {
+    const a = profile[i];
+    const b = profile[(i + 1) % profile.length];
+    const ina = a[1] <= h;
+    const inb = b[1] <= h;
+    if (ina) out.push(a);
+    if (ina !== inb) {
+      const k = (h - a[1]) / (b[1] - a[1]);
+      out.push([a[0] + (b[0] - a[0]) * k, h]);
+    }
   }
+  return out;
+}
+
+/** Extrudes the segments of one station side, with a joint between them, and their horns. */
+function extrudeSide(profile: [number, number][], side: StationSide, mat: THREE.Material): THREE.Mesh[] {
+  const segs = side.segments.length ? side.segments : [{ length: side.length, hornLength: 0, hornHeight: 0, cabinet: null }];
+  const out: THREE.Mesh[] = [];
+  let x = side.left;
+  segs.forEach((g, i) => {
+    const gap = segs.length > 1 ? 0.3 : 0;
+    out.push(extrude(profile, x + (i ? gap : 0), x + g.length - (i < segs.length - 1 ? gap : 0), mat));
+    if (g.hornLength && g.hornHeight > 0) {
+      const horn = clipBelow(profile, g.hornHeight);
+      if (horn.length >= 3) {
+        const [h0, h1] = g.hornLength < 0 ? [x + g.hornLength, x] : [x + g.length, x + g.length + g.hornLength];
+        out.push(extrude(horn, h0, h1, mat));
+      }
+    }
+    x += g.length;
+  });
   return out;
 }
 
@@ -118,15 +139,14 @@ export class MachineScene {
   private labels: CSS2DObject[] = [];
   private steel: THREE.MeshStandardMaterial;
   private steelActive: THREE.MeshStandardMaterial;
-  private steelIdle: THREE.MeshStandardMaterial;
   private frameMat: THREE.MeshStandardMaterial;
   private fingerMat: THREE.MeshStandardMaterial;
   private thickness: number;
   private activeStation: string | null = null;
 
   private tools: ToolLibrary | null;
-  private punchTop = PUNCH_H;
-  private dieBottom = DIE_H;
+  private bed!: THREE.Mesh;
+  private beam!: THREE.Mesh;
 
   constructor(
     private program: Program,
@@ -139,7 +159,6 @@ export class MachineScene {
       new THREE.MeshStandardMaterial({ color, metalness: 0.55, roughness: 0.38, ...extra });
     this.steel = std("#9aa4b5");
     this.steelActive = std("#c9d2e0", { emissive: new THREE.Color("#2b5fd9"), emissiveIntensity: 0.12 });
-    this.steelIdle = std("#6c7585", { transparent: true, opacity: 0.4, depthWrite: false });
     this.frameMat = std("#3a414f", { metalness: 0.3, roughness: 0.6 });
     this.fingerMat = std("#ff8a1f", { metalness: 0.2, roughness: 0.45, emissive: new THREE.Color("#ff6a00"), emissiveIntensity: 0.25 });
     this.group.matrixAutoUpdate = false;
@@ -153,27 +172,22 @@ export class MachineScene {
       if (o instanceof THREE.Mesh) o.geometry.dispose();
     });
     for (const l of this.labels) l.element.remove();
-    for (const m of [this.steel, this.steelActive, this.steelIdle, this.frameMat, this.fingerMat]) m.dispose();
+    for (const m of [this.steel, this.steelActive, this.frameMat, this.fingerMat]) m.dispose();
   }
 
   private buildFrame(): void {
     const stations = this.program.stations;
-    if (stations.length) {
-      const all = stations.map((st) => stationTools(st, this.thickness, this.tools));
-      this.punchTop = Math.max(...all.map((x) => x.punchH));
-      this.dieBottom = Math.max(...all.map((x) => x.dieH));
-    }
     const xs = stations.flatMap((s) => [s.left, s.left + s.length]);
     const bed = this.program.bedLength ?? (xs.length ? Math.max(...xs) + 200 : 2000);
     // Lower beam (bed) under the dies.
-    const bedMesh = new THREE.Mesh(new THREE.BoxGeometry(bed, 40, 90), this.frameMat);
-    bedMesh.position.set(bed / 2, -this.dieBottom - 20, 0);
-    bedMesh.receiveShadow = true;
-    this.tooling.add(bedMesh);
+    this.bed = new THREE.Mesh(new THREE.BoxGeometry(bed, 40, 90), this.frameMat);
+    this.bed.position.set(bed / 2, -DIE_H - 20, 0);
+    this.bed.receiveShadow = true;
+    this.tooling.add(this.bed);
     // Upper beam (moves with the punches).
-    const beam = new THREE.Mesh(new THREE.BoxGeometry(bed, 60, 70), this.frameMat);
-    beam.position.set(bed / 2, this.punchTop + 30, 0);
-    this.punches.add(beam);
+    this.beam = new THREE.Mesh(new THREE.BoxGeometry(bed, 60, 70), this.frameMat);
+    this.beam.position.set(bed / 2, PUNCH_H + 30, 0);
+    this.punches.add(this.beam);
   }
 
   /** Shows the tools and back gauge of one program step. */
@@ -195,64 +209,93 @@ export class MachineScene {
     dispose(this.focus);
 
     const t = this.thickness;
-    const active = step.station?.id ?? null;
-    this.activeStation = active;
-    const list: ToolStation[] = [...this.program.stations];
+    this.activeStation = step.station?.id ?? null;
+    // Only the tool setup this step is bent with is on the machine.
+    const setup = step.station?.setup ?? this.program.stations[0]?.setup ?? 0;
+    const list: ToolStation[] = this.program.stations.filter((s) => s.setup === setup);
     // Without station data: a die under the bend.
     if (!list.length) {
       const xs = step.fingers.map((f) => f.pos[0]);
-      const mid = xs.length ? (Math.min(...xs) + Math.max(...xs)) / 2 : 0;
-      list.push({ id: "_", setup: 0, left: mid - 400, length: 800, upper: step.upperTool, lower: step.lowerTool, upperSegments: [], lowerSegments: [], extension: null });
+      const mid = xs.length ? (Math.min(...xs) + Math.max(...xs)) / 2 : (step.span[0] + step.span[1]) / 2;
+      const sd = (tool: string | null): StationSide => ({ left: mid - 400, length: 800, tool, segments: [] });
+      list.push({
+        id: "_", setup: 0, left: mid - 400, length: 800, upperSide: sd(step.upperTool), lowerSide: sd(step.lowerTool), extensionSide: null,
+        upper: step.upperTool, lower: step.lowerTool, upperSegments: [], lowerSegments: [], extension: null,
+      });
       this.activeStation = "_";
     }
+    let top = 0;
+    let bottom = 0;
     for (const s of list) {
       const on = s.id === this.activeStation;
-      const mat = on ? this.steelActive : this.steelIdle;
+      const mat = on ? this.steelActive : this.steel;
       const tl = stationTools(s, t, this.tools);
-      const dies = extrudeSegments(tl.die, s.left, s.length, s.lowerSegments, mat);
-      const punches = extrudeSegments(tl.punch, s.left, s.length, s.upperSegments, mat);
-      for (const m of [...dies, ...punches]) m.castShadow = on;
+      const dies = extrudeSide(tl.die, s.lowerSide, mat);
+      const punches = extrudeSide(tl.punch, s.upperSide, mat);
       this.tooling.add(...dies);
       this.punches.add(...punches);
+      let pt = tl.punchH;
+      if (s.extensionSide) {
+        // Punch extension between punch and upper beam.
+        const h = Number(/-(\d+)$/.exec(s.extension ?? "")?.[1] ?? 60);
+        const e = s.extensionSide;
+        const ext = new THREE.Mesh(new THREE.BoxGeometry(e.length, h, 26), this.steel);
+        ext.position.set(e.left + e.length / 2, pt + h / 2, 0);
+        this.punches.add(ext);
+        pt += h;
+      }
+      top = Math.max(top, pt);
+      bottom = Math.max(bottom, tl.dieH);
       if (on) {
         const box = new THREE.Mesh(new THREE.BoxGeometry(s.length, 10, tl.width), mat);
         box.position.set(s.left + s.length / 2, -Math.min(tl.dieH, 60) / 2, 0);
         box.visible = false;
         this.focus.add(box);
-        if (s.lower) this.addLabel(s.lower, "die", [s.left + s.length / 2, -Math.min(tl.dieH, 60), tl.width / 2], this.tooling, 0);
-        if (s.upper) this.addLabel(s.upper, "punch", [s.left + s.length / 2, Math.min(tl.punchH, 120), 0], this.punches, 1);
+        const lx = s.lowerSide.left + s.lowerSide.length / 2;
+        const ux = s.upperSide.left + s.upperSide.length / 2;
+        if (s.lower) this.addLabel(s.lower, "die", [lx, -Math.min(tl.dieH, 60), tl.width / 2], this.tooling, 0);
+        if (s.upper) this.addLabel(s.upper, "punch", [ux, Math.min(tl.punchH, 120), 0], this.punches, 1);
       }
     }
+    this.beam.position.y = top + 30;
+    this.bed.position.y = -bottom - 20;
 
-    // Back-gauge fingers: the stop face is at z = -X, the finger reaches back.
+    // Back-gauge fingers: each finger has its own X (depth), R (height) and Z
+    // (along the bed). The stop face is at z = -X, the finger reaches back to
+    // the gauge bridge.
     const fingers = step.fingers.filter((f) => f.x !== null);
+    const back = fingers.length ? Math.max(...fingers.map((f) => f.x!)) : 0;
     for (const f of fingers) {
       const [x, r, z] = f.pos;
-      // Typical back-gauge finger: low stop nose in front, body behind.
       const g = new THREE.Group();
-      const nose = Math.max(t + 6, 12);
+      const nose = Math.max(t + 5, 10);
+      // Stepped stop finger: low stop nose in front, higher step behind.
       const profile: [number, number][] = [
-        [0, -2], [0, nose], [-14, nose], [-20, nose + 14], [-75, nose + 14], [-75, -18], [-20, -18], [-14, -2],
+        [0, -3], [0, nose], [-9, nose], [-9, nose + 16], [-22, nose + 16], [-30, nose + 26], [-70, nose + 26], [-70, -22], [-14, -22], [-8, -3],
       ];
-      const body = extrude(profile, -11, 11, this.fingerMat);
-      g.add(body);
+      g.add(extrude(profile, -10, 10, this.fingerMat));
+      // Arm back to the bridge (fingers move in X independently).
+      const armLen = Math.max(back - f.x!, 0) + 40;
+      const arm = new THREE.Mesh(new THREE.BoxGeometry(16, 14, armLen), this.frameMat);
+      arm.position.set(0, nose + 8, -70 - armLen / 2);
+      g.add(arm);
       g.position.set(x, r, z);
       this.fingers.add(g);
-      const hit = new THREE.Mesh(new THREE.BoxGeometry(30, 40, 70), this.fingerMat);
-      hit.position.set(x, r + 14, z - 30);
+      const hit = new THREE.Mesh(new THREE.BoxGeometry(30, 50, 80), this.fingerMat);
+      hit.position.set(x, r + 14, z - 35);
       hit.visible = false;
       this.focus.add(hit);
+      const rTxt = f.r !== null && Math.abs(f.r) > 0.05 ? ` · R${f.index} ${fmt(f.r)}` : "";
+      this.addLabel(`X${f.index} ${fmt(f.x!)}${rTxt}`, "gauge", [x, r + nose + 34, z - 20], this.fingers, 1);
     }
     if (fingers.length) {
-      const f = fingers[0];
-      const rTxt = f.r && Math.abs(f.r) > 0.05 ? `   R ${fmt(f.r)}` : "";
-      const xs = fingers.map((g) => g.pos[0]);
-      const mid = (Math.min(...xs) + Math.max(...xs)) / 2;
-      this.addLabel(`X ${fmt(f.x!)}${rTxt}`, "gauge", [mid, f.pos[1] + 52, f.pos[2] - 30], this.fingers, 1);
       // Gauge bridge behind the fingers.
-      const span = Math.max(...xs) - Math.min(...xs) + 80;
-      const bar = new THREE.Mesh(new THREE.BoxGeometry(span, 14, 14), this.frameMat);
-      bar.position.set(mid, f.pos[1] + 10, f.pos[2] - 70);
+      const xs = fingers.map((g) => g.pos[0]);
+      const span = Math.max(...xs) - Math.min(...xs) + 140;
+      const mid = (Math.min(...xs) + Math.max(...xs)) / 2;
+      const bar = new THREE.Mesh(new THREE.BoxGeometry(span, 24, 24), this.frameMat);
+      const r0 = Math.max(...fingers.map((f) => f.pos[1]));
+      bar.position.set(mid, r0 + 18, -back - 120);
       this.fingers.add(bar);
     }
   }

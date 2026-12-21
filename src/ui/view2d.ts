@@ -702,6 +702,8 @@ export class View2D {
       return [la[0] + dx * k, la[1] + dy * k];
     };
     const gauge = "#ff8a1f";
+    // One X dimension when all fingers have the same X / R, else one per finger.
+    const sameX = fingers.every((f) => Math.abs(f.x! - fingers[0].x!) < 0.005 && Math.abs((f.r ?? 0) - (fingers[0].r ?? 0)) < 0.005);
     let dimDone = false;
     for (const f of fingers) {
       const p = this.toScreen(f.flat);
@@ -728,7 +730,7 @@ export class View2D {
       ctx.stroke();
       ctx.restore();
       placed.push({ x: Math.min(p[0], p[0] + ux * 30) - 10, y: Math.min(p[1], p[1] + uy * 30) - 10, w: Math.abs(ux * 30) + 20, h: Math.abs(uy * 30) + 20 });
-      if (dimDone) continue;
+      if (dimDone && sameX) continue;
       dimDone = true;
       // X dimension: bend line -> stop, with the value from the machine program.
       ctx.save();
@@ -744,8 +746,9 @@ export class View2D {
         arrow(ctx, q, p);
       }
       ctx.restore();
-      const rTxt = f.r !== null && Math.abs(f.r) > 0.05 ? `  R ${fmt(f.r)}` : "";
-      const text = `X ${fmt(f.x!)}${rTxt}`;
+      const no = sameX ? "" : String(f.index);
+      const rTxt = f.r !== null && Math.abs(f.r) > 0.05 ? `  R${no} ${fmt(f.r)}` : "";
+      const text = `X${no} ${fmt(f.x!)}${rTxt}`;
       ctx.save();
       ctx.font = `800 ${this.opts.textSize + 4}px Inter, "Segoe UI", system-ui, sans-serif`;
       const tw = ctx.measureText(text).width + 18;

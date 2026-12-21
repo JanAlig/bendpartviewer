@@ -31,7 +31,11 @@ BPV 4 is a complete rewrite with [Tauri](https://tauri.app) (Rust) and a web UI 
   (`3D → right`) shows the cross-section as at the machine. 2D shows the step numbers on the bend lines,
   the current bend and the fingers with the X dimension. `←` `→` / `Enter` go through the steps.
   The bend animation is like at the machine: the punch comes down onto the sheet first, then pushes it
-  into the die between the shoulders.
+  into the die between the shoulders. `Space` plays the whole sequence: bend, take the part out, turn it
+  as needed (animated), put it back in, next bend. Each back-gauge finger shows its own X / R.
+- **Setup plan** (`E` or the button on the tool card): every tool setup to scale – stations, segments
+  left to right with lengths, horns, extensions, positions from the left end of the bed, tool changer
+  or manual – plus a table; printable. Only the setup of the current step is on the machine in 3D.
 - **BySoft system folder** (settings, default `C:\BystronicData\BySoftCam\System`): the real punch and
   die contours (`UpperTools/*.box`, `LowerTools/*.box`) with their segments are drawn in the press brake
   view and on the step card (height, V opening, radii). Without the folder, generic shapes are used.
@@ -68,6 +72,7 @@ Windows needs the WebView2 runtime (part of Windows 10/11; the installer fetches
 | `←` `→` | Previous / next file in the folder |
 | `1` `2` `3` `4` | 2D / split / 3D / bend program |
 | `←` `→` `Enter` | Bend program: previous / next step |
+| `E` | Setup plan |
 | `F` | Fit both views |
 | `R` | Rotate 2D view by 90° |
 | `M` / `L` | Point-to-point / edge-to-edge measure |
@@ -147,7 +152,12 @@ BPV 4 ist komplett neu gebaut mit [Tauri](https://tauri.app) (Rust) und einer We
   spielt die Biegung ab; die Seitenansicht (3D → rechts) zeigt den Schnitt wie an der Maschine. In 2D
   stehen die Schrittnummern auf den Biegelinien, die aktuelle Biegung und die Finger mit dem X-Mass.
   `←` `→` / `Enter` blättern durch die Schritte. Die Biegeanimation läuft wie an der Maschine: erst fährt
-  der Stempel aufs Blech, dann drückt er es zwischen den Matrizenschultern ins V.
+  der Stempel aufs Blech, dann drückt er es zwischen den Matrizenschultern ins V. `Leertaste` spielt die
+  ganze Folge ab: biegen, Teil herausnehmen, wenn nötig drehen/wenden (animiert), einlegen, nächste Biegung.
+  Jeder Anschlagfinger zeigt sein eigenes X / R.
+- **Einrichtplan** (`E` oder Knopf in der Werkzeug-Karte): jede Werkzeugeinrichtung massstäblich – Stationen,
+  Segmente von links nach rechts mit Längen, Hörner, Verlängerungen, Positionen ab linkem Tischende,
+  Werkzeugwechsler oder manuell – plus Tabelle, druckbar. In 3D steht nur die Einrichtung des aktuellen Schritts.
 - **BySoft-Systemordner** (Einstellungen, Standard `C:\BystronicData\BySoftCam\System`): die echten
   Stempel- und Matrizenkonturen (`UpperTools/*.box`, `LowerTools/*.box`) mit ihren Segmenten erscheinen in der
   Maschinenansicht und auf der Schritt-Karte (Höhe, V-Öffnung, Radien). Ohne Ordner: generische Formen.
@@ -184,6 +194,7 @@ Windows braucht die WebView2-Runtime (in Windows 10/11 enthalten; der Installer 
 | `←` `→` | Vorherige / nächste Datei im Ordner |
 | `1` `2` `3` `4` | 2D / Geteilt / 3D / Biegeprogramm |
 | `←` `→` `Enter` | Biegeprogramm: vorheriger / nächster Schritt |
+| `E` | Einrichtplan |
 | `F` | Beide Ansichten einpassen |
 | `R` | 2D-Ansicht um 90° drehen |
 | `M` / `L` | Punkt-zu-Punkt / Kante-zu-Kante messen |

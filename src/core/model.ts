@@ -55,13 +55,35 @@ export interface GaugeFinger {
   z: number | null;
 }
 
+/** One tool segment placed in a station (left to right). */
+export interface StationSegment {
+  length: number;
+  /** Horn segment: the tip part reaches `hornLength` mm beyond the segment (negative = to the left). */
+  hornLength: number;
+  hornHeight: number;
+  /** Tool cabinet the segment comes from (e.g. "Manual", "MTC-Auto"), if given. */
+  cabinet: string | null;
+}
+
+/** Upper or lower half of a station: where it sits on the bed and what it is made of. */
+export interface StationSide {
+  left: number;
+  length: number;
+  tool: string | null;
+  segments: StationSegment[];
+}
+
 /** Tool station on the press bed (upper and lower tool at the same place). */
 export interface ToolStation {
   id: string;
   /** Index of the tool setup the station belongs to. */
   setup: number;
+  /** Lower station position (upper: see `upperSide`). */
   left: number;
   length: number;
+  upperSide: StationSide;
+  lowerSide: StationSide;
+  extensionSide: StationSide | null;
   upper: string | null;
   lower: string | null;
   upperSegments: number[];
@@ -238,22 +260,47 @@ export function parseBendpart(xmlText: string, name = "Bendpart"): Part {
 
   // ---------- tool setups (stations on the bed) ----------
   const stations: ToolStation[] = [];
+  const cabinets = new Map<string, string>();
+  for (const n of walk(root)) if (n.tag === "ToolCabinet" && n.attrs.uri && n.attrs.id) cabinets.set(n.attrs.id, nameFromUri(n.attrs.uri) ?? "");
+  const cabinetOf = (seg: XmlNode): string | null => {
+    const c = child(seg, "ToolCabinet");
+    if (!c) return null;
+    return c.attrs.uri ? nameFromUri(c.attrs.uri) : c.attrs.ref ? cabinets.get(c.attrs.ref) ?? null : null;
+  };
+  const side = (st: XmlNode | null, tool: string | null): StationSide => {
+    const segments = (child(st, "Segments")?.children ?? []).map((g) => ({
+      length: num(g.attrs.Length) ?? 0,
+      hornLength: num(g.attrs.HornLength) ?? 0,
+      hornHeight: num(g.attrs.HornHeight) ?? 0,
+      cabinet: cabinetOf(g),
+    }));
+    const left = num(st?.attrs.LeftPosition) ?? 0;
+    const length = num(st?.attrs.Length) ?? segments.reduce((a, b) => a + b.length, 0);
+    return { left, length, tool, segments };
+  };
   children(child(root, "ToolSetups") ?? find(root, "ToolSetups"), "ToolSetup").forEach((setup, si) => {
     for (const pair of children(child(setup, "ToolStationPairs"), "ToolStationPair")) {
       const up = child(pair, "UpperStation");
       const low = child(pair, "LowerStation");
       const ext = child(pair, "TopUpperToolExtensionStation");
-      const segs = (st: XmlNode | null) => (child(st, "Segments")?.children ?? []).map((g) => num(g.attrs.Length) ?? 0);
+      const upper = toolName(child(up, "Tool"), upperById);
+      const lower = toolName(child(low, "Tool"), lowerById);
+      const extension = toolName(child(ext, "ToolExtension"), extById);
+      const upperSide = side(up, upper);
+      const lowerSide = side(low ?? up, lower);
       stations.push({
         id: pair.attrs.id ?? pair.attrs.Id ?? String(stations.length),
         setup: si,
-        left: num(low?.attrs.LeftPosition ?? up?.attrs.LeftPosition) ?? 0,
-        length: num(low?.attrs.Length ?? up?.attrs.Length) ?? 0,
-        upper: toolName(child(up, "Tool"), upperById),
-        lower: toolName(child(low, "Tool"), lowerById),
-        upperSegments: segs(up),
-        lowerSegments: segs(low),
-        extension: toolName(child(ext, "ToolExtension"), extById),
+        left: lowerSide.left,
+        length: lowerSide.length,
+        upperSide,
+        lowerSide,
+        extensionSide: ext ? side(ext, extension) : null,
+        upper,
+        lower,
+        upperSegments: upperSide.segments.map((g) => g.length),
+        lowerSegments: lowerSide.segments.map((g) => g.length),
+        extension,
       });
     }
   });
