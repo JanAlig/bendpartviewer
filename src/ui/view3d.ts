@@ -6,6 +6,8 @@ import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import { CSS2DObject, CSS2DRenderer } from "three/addons/renderers/CSS2DRenderer.js";
 import { mergeVertices } from "three/addons/utils/BufferGeometryUtils.js";
 import type { FoldModel, GroupKind } from "../core/fold.ts";
+import type { Program, ProgramStep } from "../core/program.ts";
+import { MACHINE_TO_VIEW, MachineScene } from "./machine3d.ts";
 
 export interface View3DColors {
   top: string;
@@ -14,7 +16,7 @@ export interface View3DColors {
   radius: string;
 }
 
-export type ViewPreset = "iso" | "front" | "top" | "right";
+export type ViewPreset = "iso" | "front" | "top" | "right" | "machine";
 export type Projection = "persp" | "ortho";
 
 interface GroupMesh {
@@ -38,6 +40,8 @@ const DIRS: Record<ViewPreset, THREE.Vector3> = {
   front: new THREE.Vector3(0, -1, 0.0001),
   top: new THREE.Vector3(0, -0.004, 1),
   right: new THREE.Vector3(1, 0, 0.0001),
+  // Operator's view at the press brake: from the front, a little above and left.
+  machine: new THREE.Vector3(-0.85, -1, 0.42),
 };
 
 export class View3D {
@@ -68,6 +72,9 @@ export class View3D {
   private showTags = true;
   private highlightRadii = false;
   private host: HTMLElement;
+  private machine: MachineScene | null = null;
+  private machineProgram: Program | null = null;
+  private machineStep: ProgramStep | null = null;
 
   formatTag: (bendId: string) => { text: string; dir: number } = (id) => ({ text: id, dir: 0 });
   onBendHover: (id: string | null, x: number, y: number) => void = () => {};
@@ -160,6 +167,7 @@ export class View3D {
   // ---------- public API ----------
 
   setModel(model: FoldModel | null, progress = 1): void {
+    this.leaveMachine();
     this.clear();
     this.model = model;
     this.progress = progress;
@@ -189,9 +197,61 @@ export class View3D {
   }
 
   setFold(progress: number, final = true): void {
-    if (!this.model) return;
+    if (!this.model || this.machine) return;
     this.progress = progress;
-    const positions = this.model.positionsAt(progress);
+    this.updatePositions(this.model.positionsAt(progress), final);
+  }
+
+  /**
+   * Shows the part at the press brake for one program step, `q` = progress of
+   * that bend (0 = put in, 1 = bent). `step` null returns to the normal view.
+   */
+  setProgramStep(program: Program | null, step: ProgramStep | null, q: number, final = true, reframe = false): void {
+    if (!this.model || !program || !step) {
+      if (this.machine) {
+        this.leaveMachine();
+        this.autoOrient(this.model ?? undefined);
+        if (this.model) this.updatePositions(this.model.positionsAt(this.progress), true);
+        for (const tag of this.tags) tag.obj.visible = this.showTags;
+        this.frame("iso", false);
+      }
+      return;
+    }
+    if (!this.machine || this.machineProgram !== program) {
+      this.leaveMachine();
+      this.machine = new MachineScene(program, this.model.thickness);
+      this.machineProgram = program;
+      this.scene.add(this.machine.group);
+      for (const tag of this.tags) tag.obj.visible = false;
+      reframe = true;
+    }
+    if (this.machineStep !== step) {
+      this.machine.setStep(step);
+      this.machineStep = step;
+    }
+    this.machine.setStroke(q);
+    const p = step.poseAt(q);
+    const r = p.r;
+    const pose = new THREE.Matrix4().set(r[0], r[1], r[2], p.t[0], r[3], r[4], r[5], p.t[1], r[6], r[7], r[8], p.t[2], 0, 0, 0, 1);
+    this.root.matrixAutoUpdate = false;
+    this.root.matrix.multiplyMatrices(MACHINE_TO_VIEW, pose);
+    this.root.updateMatrixWorld(true);
+    this.updatePositions(this.model.positionsAt(step.progressAt(q)), final);
+    if (reframe) this.frame("machine", false);
+  }
+
+  private leaveMachine(): void {
+    if (!this.machine) return;
+    this.scene.remove(this.machine.group);
+    this.machine.dispose();
+    this.machine = null;
+    this.machineProgram = null;
+    this.machineStep = null;
+    this.root.matrixAutoUpdate = true;
+    this.needsRender = true;
+  }
+
+  private updatePositions(positions: Float32Array[], final: boolean): void {
     this.meshes.forEach((m, i) => {
       const attr = m.geometry.getAttribute("position") as THREE.BufferAttribute;
       (attr.array as Float32Array).set(positions[i]);
@@ -228,7 +288,7 @@ export class View3D {
 
   setTags(on: boolean): void {
     this.showTags = on;
-    for (const tag of this.tags) tag.obj.visible = on;
+    for (const tag of this.tags) tag.obj.visible = on && !this.machine;
     this.needsRender = true;
   }
 
@@ -273,7 +333,12 @@ export class View3D {
   }
 
   frame(preset: ViewPreset, animate = true): void {
+    if (this.machine && preset === "iso") preset = "machine";
     const box = new THREE.Box3().setFromObject(this.root);
+    if (this.machine) {
+      this.machine.group.updateMatrixWorld(true);
+      box.expandByObject(this.machine.focus, true);
+    }
     if (box.isEmpty()) return;
     const center = box.getCenter(new THREE.Vector3());
     const radius = box.getBoundingSphere(new THREE.Sphere()).radius || 1;
@@ -351,7 +416,8 @@ export class View3D {
    * Turn the part over (rotation, not a mirror) when most of the folded
    * material lies below the base plate, so trays stand open side up.
    */
-  private autoOrient(model: FoldModel): void {
+  private autoOrient(model?: FoldModel): void {
+    if (!model) return;
     const pos = model.positionsAt(1);
     let sum = 0;
     let count = 0;
@@ -373,10 +439,10 @@ export class View3D {
     const size = box.getSize(new THREE.Vector3());
     const center = box.getCenter(new THREE.Vector3());
     const r = Math.max(size.x, size.y, size.z, 1);
-    this.ground.visible = true;
+    this.ground.visible = !this.machine;
     this.ground.position.set(center.x, center.y, box.min.z - r * 0.004);
     this.ground.scale.set(r * 4, r * 4, 1);
-    this.floor.visible = true;
+    this.floor.visible = !this.machine;
     this.floor.position.set(center.x, center.y, box.min.z - r * 0.006);
     this.floor.scale.set(r * 2.6, r * 2.6, 1);
     this.sun.position.set(center.x + r * 0.5, center.y - r * 0.35, center.z + r * 1.3);

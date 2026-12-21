@@ -60,6 +60,11 @@ export interface BendLink {
   inTree: boolean;
 }
 
+/** Fold progress 0..1: one value for all bends, or one per bend link. */
+export type Progress = number | ((link: BendLink) => number);
+
+const progressOf = (p: Progress, l: BendLink): number => Math.min(Math.max(typeof p === "number" ? p : p(l), 0), 1);
+
 export interface FoldModel {
   part: Part;
   thickness: number;
@@ -67,10 +72,10 @@ export interface FoldModel {
   groups: MeshGroup[];
   mappings: Mapping[];
   root: number;
-  positionsAt(progress: number): Float32Array[];
+  positionsAt(progress: Progress): Float32Array[];
   /** Maps a flat point (with its mapping index) into 3D for the given progress. */
-  pointMapper(progress: number): (mapIdx: number, x: number, y: number, z: number) => Vec3;
-  transformsAt(progress: number): Rigid[];
+  pointMapper(progress: Progress): (mapIdx: number, x: number, y: number, z: number) => Vec3;
+  transformsAt(progress: Progress): Rigid[];
 }
 
 const PAD = 1e-3;
@@ -338,7 +343,7 @@ export function buildFoldModel(part: Part, options: { invert?: boolean } = {}): 
     return compose(rotationAbout(c, axis, th), translation(-2 * l.h * l.n[0], -2 * l.h * l.n[1], 0));
   };
 
-  const transformsAt = (progress: number): Rigid[] => {
+  const transformsAt = (progress: Progress): Rigid[] => {
     const result: Rigid[] = surfaces.map(() => IDENTITY);
     const done = new Set<number>([root]);
     const order = [root];
@@ -346,7 +351,7 @@ export function buildFoldModel(part: Part, options: { invert?: boolean } = {}): 
       const cur = order.shift()!;
       links.forEach((l) => {
         if (!l.inTree || l.parent !== cur || done.has(l.child)) return;
-        result[l.child] = compose(result[cur], linkTransform(l, progress));
+        result[l.child] = compose(result[cur], linkTransform(l, progressOf(progress, l)));
         done.add(l.child);
         order.push(l.child);
       });
@@ -354,12 +359,11 @@ export function buildFoldModel(part: Part, options: { invert?: boolean } = {}): 
     return result;
   };
 
-  const pointMapper = (progress: number) => {
-    const p = Math.min(Math.max(progress, 0), 1);
-    const tr = transformsAt(p);
+  const pointMapper = (progress: Progress) => {
+    const tr = transformsAt(progress);
     // Per-link bend-zone parameters for this progress.
     const linkInfo = links.map((l) => {
-      const th = l.theta * p;
+      const th = l.theta * progressOf(progress, l);
       const parentM = tr[l.parent];
       if (th < 1e-7 || l.h <= 1e-9) return { flat: true, parentM, th, c: [0, 0, 0] as Vec3, axis: [0, 0, 1] as Vec3 };
       const neutralR = (2 * l.h) / th;
@@ -386,7 +390,7 @@ export function buildFoldModel(part: Part, options: { invert?: boolean } = {}): 
     };
   };
 
-  const positionsAt = (progress: number): Float32Array[] => {
+  const positionsAt = (progress: Progress): Float32Array[] => {
     const map = pointMapper(progress);
     return groups.map((g) => {
       const out = new Float32Array(g.flat.length);

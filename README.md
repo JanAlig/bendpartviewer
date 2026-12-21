@@ -23,6 +23,13 @@ BPV 4 is a complete rewrite with [Tauri](https://tauri.app) (Rust) and a web UI 
   - **Bends**: bend table in bend sequence – angle, radius, length, non-default tools, hems
   - **Info**: material, thickness, flat and folded size, area, approx. weight, tools, machine
 - Hover a bend in 2D, 3D or the table: it lights up everywhere, with a tooltip
+- **Bend program for the operator** (`4` or the *Program* button): the bend sequence, tools and back-gauge
+  positions stored in the `.bendpart` file (from Bysoft), step by step with big numbers:
+  bend angle, what to do with the part (turn over front↔back / left↔right, rotate), back gauge **X** (and R),
+  punch and die with their station, and the tool setup on the bed to scale. The 3D view shows the part in
+  the press brake – die, punch, back-gauge fingers – and `Space` plays the bend; the right-side view
+  (`3D → right`) shows the cross-section as at the machine. 2D shows the step numbers on the bend lines,
+  the current bend and the fingers with the X dimension. `←` `→` / `Enter` go through the steps.
 - **Automatic dimensioning** (`A`): every bend is dimensioned from the edge it is gauged against at the
   press brake – a straight outer edge parallel to the bend that a back-gauge finger can reach, or the
   flange of a bend done earlier in the sequence. One dimension per bend plus the overall size;
@@ -53,7 +60,8 @@ Windows needs the WebView2 runtime (part of Windows 10/11; the installer fetches
 | --- | --- |
 | `Ctrl+O` / `Ctrl+Shift+O` | Open file / folder |
 | `←` `→` | Previous / next file in the folder |
-| `1` `2` `3` | 2D / split / 3D |
+| `1` `2` `3` `4` | 2D / split / 3D / bend program |
+| `←` `→` `Enter` | Bend program: previous / next step |
 | `F` | Fit both views |
 | `R` | Rotate 2D view by 90° |
 | `M` / `L` | Point-to-point / edge-to-edge measure |
@@ -85,8 +93,8 @@ GitHub Actions builds Windows and Linux on every push. A tag `v*` creates a draf
 ### Project layout
 
 ```
-src/core/      file format, geometry, 3D folding, auto-dimensioning, DXF export (no UI, tested)
-src/ui/        2D canvas view, 3D three.js view, icons
+src/core/      file format, geometry, 3D folding, bend program, auto-dimensioning, DXF export (no UI, tested)
+src/ui/        2D canvas view, 3D three.js view, press brake scene, icons
 src/main.ts    application shell, sidebar, settings, shortcuts
 src-tauri/     Rust: file access, gzip, settings, dialogs, installer config
 samples/       example .bendpart files
@@ -125,6 +133,14 @@ BPV 4 ist komplett neu gebaut mit [Tauri](https://tauri.app) (Rust) und einer We
   - **Biegungen**: Biegetabelle in Biegefolge – Winkel, Radius, Länge, abweichende Werkzeuge, Umschläge
   - **Info**: Material, Dicke, Abwicklungs- und Fertigmass, Fläche, ca. Gewicht, Werkzeuge, Maschine
 - Biegung in 2D, 3D oder Tabelle anfahren: sie leuchtet überall auf, mit Tooltip
+- **Biegeprogramm für den Bediener** (`4` oder Knopf *Programm*): die in der `.bendpart`-Datei (aus Bysoft)
+  hinterlegte Biegefolge mit Werkzeugen und Anschlagpositionen, Schritt für Schritt mit grossen Zahlen:
+  Biegewinkel, was mit dem Teil zu tun ist (wenden vorne↔hinten / links↔rechts, drehen), Hinteranschlag
+  **X** (und R), Ober- und Unterwerkzeug mit Station und der Werkzeugaufbau massstäblich auf dem Tisch.
+  Die 3D-Ansicht zeigt das Teil in der Abkantpresse – Matrize, Stempel, Anschlagfinger –, `Leertaste`
+  spielt die Biegung ab; die Seitenansicht (3D → rechts) zeigt den Schnitt wie an der Maschine. In 2D
+  stehen die Schrittnummern auf den Biegelinien, die aktuelle Biegung und die Finger mit dem X-Mass.
+  `←` `→` / `Enter` blättern durch die Schritte.
 - **Automatische Bemassung** (`A`): jede Biegung wird ab der Kante bemasst, an der sie an der Abkantpresse
   angelegt wird – eine gerade Aussenkante parallel zur Biegung, die der Hinteranschlag erreicht, oder der
   Schenkel einer in der Biegefolge früheren Biegung. Ein Mass pro Biegung plus Gesamtmasse; schräge
@@ -155,7 +171,8 @@ Windows braucht die WebView2-Runtime (in Windows 10/11 enthalten; der Installer 
 | --- | --- |
 | `Ctrl+O` / `Ctrl+Shift+O` | Datei / Ordner öffnen |
 | `←` `→` | Vorherige / nächste Datei im Ordner |
-| `1` `2` `3` | 2D / Geteilt / 3D |
+| `1` `2` `3` `4` | 2D / Geteilt / 3D / Biegeprogramm |
+| `←` `→` `Enter` | Biegeprogramm: vorheriger / nächster Schritt |
 | `F` | Beide Ansichten einpassen |
 | `R` | 2D-Ansicht um 90° drehen |
 | `M` / `L` | Punkt-zu-Punkt / Kante-zu-Kante messen |

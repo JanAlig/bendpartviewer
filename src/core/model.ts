@@ -39,6 +39,51 @@ export interface Bend {
   sequence: number | null;
 }
 
+/** One back-gauge finger in use for a process. */
+export interface GaugeFinger {
+  /** Finger number (1, 2, …) from the axis names XB1/RB1/ZB1. */
+  index: number;
+  /** Contact point in flat-pattern coordinates (centre of the stop edge). */
+  point: Vec2;
+  /** Finger position along the stop edge, 0..1. */
+  rel: number | null;
+  /** Which end of the stop edge `rel` is counted from (file's ReferencePointIndex). */
+  refIndex: number | null;
+  /** Machine axes: X = depth from the die centre, R = height, Z = position along the bed. */
+  x: number | null;
+  r: number | null;
+  z: number | null;
+}
+
+/** Tool station on the press bed (upper and lower tool at the same place). */
+export interface ToolStation {
+  id: string;
+  /** Index of the tool setup the station belongs to. */
+  setup: number;
+  left: number;
+  length: number;
+  upper: string | null;
+  lower: string | null;
+  upperSegments: number[];
+  lowerSegments: number[];
+  extension: string | null;
+}
+
+/** One bend process (a bend can need several, e.g. hem pre-bend + close). */
+export interface ProcessStep {
+  order: number;
+  bendId: string;
+  /** Process angle as given in the file (inside angle; null for a hem close). */
+  angle: number | null;
+  operation: string;
+  /** Part orientation relative to the design: none, Flip, Spin or Roll. */
+  handling: string | null;
+  upperTool: string | null;
+  lowerTool: string | null;
+  stationId: string | null;
+  fingers: GaugeFinger[];
+}
+
 export interface Part {
   name: string;
   material: string | null;
@@ -49,6 +94,11 @@ export interface Part {
   version: string | null;
   surfaces: Surface[];
   bends: Bend[];
+  /** Bend program in process order (empty if the file has none). */
+  steps: ProcessStep[];
+  stations: ToolStation[];
+  /** Bed length in mm, from the machine name (e.g. "150x3100"), if known. */
+  bedLength: number | null;
 }
 
 const BULGE_SEGMENTS = 48;
@@ -169,6 +219,7 @@ export function parseBendpart(xmlText: string, name = "Bendpart"): Part {
   // ---------- tools by box:id ----------
   const upperById = new Map<string, string>();
   const lowerById = new Map<string, string>();
+  const extById = new Map<string, string>();
   for (const n of walk(root)) {
     const uri = n.attrs.uri;
     const id = n.attrs.id;
@@ -177,7 +228,35 @@ export function parseBendpart(xmlText: string, name = "Bendpart"): Part {
     if (!toolName) continue;
     if (uri.includes("/UpperTools/")) upperById.set(id, toolName);
     else if (uri.includes("/LowerTools/")) lowerById.set(id, toolName);
+    else if (uri.includes("ToolExtensions/")) extById.set(id, toolName);
   }
+  const toolName = (node: XmlNode | null, map: Map<string, string>): string | null => {
+    if (!node) return null;
+    if (node.attrs.uri) return nameFromUri(node.attrs.uri);
+    return node.attrs.ref ? map.get(node.attrs.ref) ?? null : null;
+  };
+
+  // ---------- tool setups (stations on the bed) ----------
+  const stations: ToolStation[] = [];
+  children(child(root, "ToolSetups") ?? find(root, "ToolSetups"), "ToolSetup").forEach((setup, si) => {
+    for (const pair of children(child(setup, "ToolStationPairs"), "ToolStationPair")) {
+      const up = child(pair, "UpperStation");
+      const low = child(pair, "LowerStation");
+      const ext = child(pair, "TopUpperToolExtensionStation");
+      const segs = (st: XmlNode | null) => (child(st, "Segments")?.children ?? []).map((g) => num(g.attrs.Length) ?? 0);
+      stations.push({
+        id: pair.attrs.id ?? pair.attrs.Id ?? String(stations.length),
+        setup: si,
+        left: num(low?.attrs.LeftPosition ?? up?.attrs.LeftPosition) ?? 0,
+        length: num(low?.attrs.Length ?? up?.attrs.Length) ?? 0,
+        upper: toolName(child(up, "Tool"), upperById),
+        lower: toolName(child(low, "Tool"), lowerById),
+        upperSegments: segs(up),
+        lowerSegments: segs(low),
+        extension: toolName(child(ext, "ToolExtension"), extById),
+      });
+    }
+  });
 
   // ---------- bend processes ----------
   interface ProcInfo {
@@ -187,9 +266,11 @@ export function parseBendpart(xmlText: string, name = "Bendpart"): Part {
     hemming: boolean;
   }
   const procs = new Map<string, ProcInfo>();
+  const steps: ProcessStep[] = [];
   for (const bp of children(child(root, "BendProcesses") ?? find(root, "BendProcesses"), "BendProcess")) {
     const bendId = bp.attrs.BendId;
     if (!bendId) continue;
+    steps.push(parseStep(bp, bendId, upperById, lowerById));
     let info = procs.get(bendId);
     if (!info) {
       info = { steps: [], upper: null, lower: null, hemming: false };
@@ -203,6 +284,7 @@ export function parseBendpart(xmlText: string, name = "Bendpart"): Part {
     if (upRef && upperById.has(upRef)) info.upper = upperById.get(upRef)!;
     if (lowRef && lowerById.has(lowRef)) info.lower = lowerById.get(lowRef)!;
   }
+  steps.sort((a, b) => a.order - b.order);
   const orderedBendIds = [...procs.entries()]
     .map(([id, p]) => ({ id, order: Math.min(...p.steps.map((s) => s.order)) }))
     .sort((a, b) => a.order - b.order)
@@ -278,5 +360,51 @@ export function parseBendpart(xmlText: string, name = "Bendpart"): Part {
     version: root.attrs.Version ?? null,
     surfaces,
     bends,
+    steps,
+    stations,
+    bedLength: bedFromMachine(machine),
+  };
+}
+
+function bedFromMachine(machine: string | null): number | null {
+  const m = machine?.match(/\d+\s*x\s*(\d{3,5})/i);
+  return m ? Number(m[1]) : null;
+}
+
+function parseStep(bp: XmlNode, bendId: string, upperById: Map<string, string>, lowerById: Map<string, string>): ProcessStep {
+  const axes = new Map<string, number>();
+  for (const a of child(bp, "AxisPositions")?.children ?? []) {
+    const v = num(a.attrs.RawValue);
+    if (a.attrs.AxisName && v !== null) axes.set(a.attrs.AxisName, v);
+  }
+  const fingers: GaugeFinger[] = [];
+  for (const c of walk(bp)) {
+    if (c.tag !== "BackStopConfig" || c.attrs.IsParked === "True") continue;
+    const index = Number((c.attrs.IndexedAxis ?? "").replace(/\D/g, "")) || fingers.length + 1;
+    const point = parseVec(c.attrs.EdgeCenterPoint);
+    if (!point) continue;
+    fingers.push({
+      index,
+      point,
+      rel: num(c.attrs.EdgeRelativePosition),
+      refIndex: num(c.attrs.ReferencePointIndex),
+      x: axes.get(`XB${index}`) ?? null,
+      r: axes.get(`RB${index}`) ?? null,
+      z: axes.get(`ZB${index}`) ?? null,
+    });
+  }
+  const ref = (tag: string) => child(bp, tag)?.attrs.ref ?? null;
+  const upRef = ref("UpperTool");
+  const lowRef = ref("LowerTool");
+  return {
+    order: num(bp.attrs.ProcessOrder) ?? 0,
+    bendId,
+    angle: num(bp.attrs.BendAngle),
+    operation: (bp.attrs.BendOperation ?? "").trim(),
+    handling: bp.attrs.SheetHandling?.trim() || null,
+    upperTool: upRef ? upperById.get(upRef) ?? null : null,
+    lowerTool: lowRef ? lowerById.get(lowRef) ?? null : null,
+    stationId: ref("ToolStationPair"),
+    fingers,
   };
 }

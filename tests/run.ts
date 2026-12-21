@@ -6,6 +6,19 @@ import { parseBendpart } from "../src/core/model.ts";
 import { buildFoldModel, bounds3 } from "../src/core/fold.ts";
 import { flatOutline } from "../src/core/geom.ts";
 import { autoDimension } from "../src/core/autodim.ts";
+import { buildProgram } from "../src/core/program.ts";
+import { apply, compose } from "../src/core/geom.ts";
+
+const distSeg = (p: number[], a: number[], b: number[]) => {
+  const dx = b[0] - a[0];
+  const dy = b[1] - a[1];
+  const l2 = dx * dx + dy * dy || 1;
+  const k = Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / l2));
+  return Math.hypot(p[0] - a[0] - k * dx, p[1] - a[1] - k * dy);
+};
+// Files whose finger Z values fit their contact points (the others carry
+// stop data from an older geometry or fingers on different edges).
+const LATERAL_EXACT = new Set(["Ash Pan.bendpart", "B04264pa.bendpart", "Designer_04.bendpart", "test2tools.bendpart", "test_5050x5.bendpart", "testll.bendpart"]);
 
 const dir = join(import.meta.dirname, "..", "samples");
 let failures = 0;
@@ -54,6 +67,47 @@ for (const file of readdirSync(dir).filter((f) => f.endsWith(".bendpart")).sort(
   if (file === "test_5050x5.bendpart") {
     check(Math.abs(auto.gauges[0].stop.distance - 45.15) < 0.01, "5050: bend 45.15 from the stop");
   }
+  // Bend program: the computed pose puts the stop edge where the file's
+  // back gauge is (X depth, Z along the bed) and the bend on its station.
+  const prog = buildProgram(model);
+  check(!!prog && prog.steps.length === part.steps.length, "program has every process step");
+  let gauged = 0;
+  let offContacts = 0;
+  for (const st of prog?.steps ?? []) {
+    const tr = model.transformsAt(st.progressAt(0));
+    const pose = st.poseAt(0);
+    for (const f of st.fingers) {
+      if (!f.valid || f.x === null) continue;
+      let best = -1;
+      let bd = Infinity;
+      part.surfaces.forEach((sf, i) => {
+        for (let k = 0; k < sf.outer.length; k++) {
+          const d = distSeg(f.flat, sf.outer[k], sf.outer[(k + 1) % sf.outer.length]);
+          if (d < bd) [bd, best] = [d, i];
+        }
+      });
+      if (best < 0 || bd > 0.5) continue;
+      const p = apply(compose(pose, tr[best]), f.flat[0], f.flat[1], 0);
+      // Strict for stop edges on the flat sheet lying on the die (the gauge
+      // contact on an already bent flange depends on Bysoft's edge model).
+      const flatContact = Math.abs(p[1] - part.thickness / 2) < 0.05;
+      if (!LATERAL_EXACT.has(file) || !flatContact) {
+        if (Math.abs(-p[2] - f.x) > 0.1) offContacts++;
+        continue;
+      }
+      // The operator gets X from the file; the 3D pose may differ slightly
+      // where Bysoft places the bend zone differently over the die.
+      check(Math.abs(-p[2] - f.x) < 3, `step ${st.index + 1}: stop depth ${(-p[2]).toFixed(2)} = X ${f.x}`);
+      if (f.z !== null) check(Math.abs(p[0] - f.z) < 0.5, `step ${st.index + 1}: finger at Z ${f.z} (got ${p[0].toFixed(1)})`);
+      gauged++;
+    }
+    if (st.station && LATERAL_EXACT.has(file)) {
+      const s0 = st.station.left - 1;
+      const s1 = st.station.left + st.station.length + 1;
+      check(st.span[1] > s0 && st.span[0] < s1, `step ${st.index + 1}: bend on its station`);
+    }
+  }
+  console.log(`   program: ${prog?.steps.length ?? 0} steps, ${gauged} gauge contacts checked${offContacts ? `, ${offContacts} on bent flanges / other edges not exact` : ""}`);
   if (file === "test_5050x5.bendpart") {
     const d = b.max.map((v, i) => v - b.min[i]).sort((x, y) => x - y);
     check(Math.abs(d[1] - 50) < 0.05 && Math.abs(d[2] - 50) < 0.05, `outer 50x50 expected, got ${dims}`);

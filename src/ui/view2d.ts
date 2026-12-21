@@ -3,6 +3,7 @@
 import type { MultiPolygon } from "polygon-clipping";
 import type { Bend, Part, Vec2 } from "../core/model.ts";
 import { autoDimension, type AutoDims, type GaugeDim, type LinearDim } from "../core/autodim.ts";
+import type { ProgramStep } from "../core/program.ts";
 import { fmt, t } from "../i18n.ts";
 
 export type MeasureMode = "none" | "point" | "line";
@@ -56,6 +57,8 @@ export class View2D {
   private hoverSeg: Segment | null = null;
   private hoverBend: string | null = null;
   private highlightBend: string | null = null;
+  private program: { steps: ProgramStep[]; current: number } | null = null;
+  private autoCache: AutoDims | null = null;
   private panning: { x: number; y: number; ox: number; oy: number; moved: boolean } | null = null;
 
   opts: View2DOptions;
@@ -80,6 +83,8 @@ export class View2D {
 
   setPart(part: Part | null, outline: MultiPolygon): void {
     this.part = part;
+    this.program = null;
+    this.autoCache = null;
     this.outline = outline;
     this.dims = [];
     this.setAuto(null);
@@ -117,6 +122,28 @@ export class View2D {
       this.rot = maxY - minY > (maxX - minX) * 1.15 ? 1 : 0;
     }
     this.fit();
+  }
+
+  /** Bend program mode: shows the order, the current bend and its back-gauge stop. */
+  setProgram(steps: ProgramStep[] | null, current = 0): void {
+    const was = this.program !== null;
+    this.program = steps && steps.length ? { steps, current: Math.min(Math.max(current, 0), steps.length - 1) } : null;
+    if (this.program && this.auto) this.setAuto(null);
+    if (was !== (this.program !== null)) this.fit();
+    else this.draw();
+  }
+
+  private bendPhase(id: string): "current" | "done" | "todo" | "none" {
+    const p = this.program;
+    if (!p) return "none";
+    if (p.steps[p.current]?.bend.id === id) return "current";
+    let any = false;
+    for (const s of p.steps) {
+      if (s.bend.id !== id) continue;
+      if (s.index < p.current) return "done";
+      any = true;
+    }
+    return any ? "todo" : "none";
   }
 
   setHighlight(bendId: string | null): void {
@@ -518,11 +545,13 @@ export class View2D {
     for (const bend of this.part.bends) {
       const up = bend.angle > 1e-9;
       const zero = Math.abs(bend.angle) <= 1e-9;
-      const color = zero ? v("--bend-zero") : up ? v("--bend-up") : v("--bend-down");
+      const phase = this.bendPhase(bend.id);
+      const base = zero ? v("--bend-zero") : up ? v("--bend-up") : v("--bend-down");
+      const color = phase === "current" ? v("--accent") : phase === "done" ? v("--text-dim") : base;
       for (const s of bend.segments) {
         const a = this.toScreen(s.start);
         const b = this.toScreen(s.end);
-        if (bend.id === hl) {
+        if (bend.id === hl || phase === "current") {
           ctx.save();
           ctx.strokeStyle = v("--accent");
           ctx.globalAlpha = 0.35;
@@ -536,8 +565,9 @@ export class View2D {
         }
         ctx.save();
         ctx.strokeStyle = color;
-        ctx.lineWidth = bend.id === hl ? 2.2 : 1.5;
-        ctx.setLineDash(zero ? [10, 5] : up ? [2, 4] : [9, 5]);
+        ctx.lineWidth = phase === "current" ? 3 : bend.id === hl ? 2.2 : 1.5;
+        if (phase === "todo" || phase === "none") ctx.globalAlpha = this.program ? 0.45 : 1;
+        ctx.setLineDash(phase === "current" || phase === "done" ? [] : zero ? [10, 5] : up ? [2, 4] : [9, 5]);
         ctx.beginPath();
         ctx.moveTo(a[0], a[1]);
         ctx.lineTo(b[0], b[1]);
@@ -548,7 +578,8 @@ export class View2D {
 
     // Labels: try positions along the bend line until they do not overlap.
     const placed: Rect[] = [];
-    if (this.opts.showLabels) {
+    if (this.program) this.drawSequence(placed, v);
+    else if (this.opts.showLabels) {
       const order = [...this.part.bends].sort((a, b) => (a.id === hl ? -1 : b.id === hl ? 1 : 0));
       const candidates = [0.5, 0.36, 0.64, 0.22, 0.78, 0.43, 0.57, 0.29, 0.71, 0.12, 0.88];
       for (const bend of order) {
@@ -586,9 +617,160 @@ export class View2D {
 
     // Dimensions.
     this.gaugeHits = [];
-    if (this.auto) this.drawAuto(this.auto, v("--dim"), v("--accent"), hl, placed);
+    if (this.program) this.drawProgramStop(placed, v);
+    else if (this.auto) this.drawAuto(this.auto, v("--dim"), v("--accent"), hl, placed);
     for (const d of this.dims) this.drawDim(d, v("--dim"));
     this.drawPending(v("--dim"), v("--accent"));
+  }
+
+  /** Step numbers on the bend lines (program mode). */
+  private drawSequence(placed: Rect[], v: (name: string) => string): void {
+    const ctx = this.ctx;
+    const prog = this.program!;
+    const size = this.opts.textSize + 1;
+    const order = [...this.part!.bends].sort((a, b) => Number(this.bendPhase(a.id) === "current") - Number(this.bendPhase(b.id) === "current"));
+    // Current bend first when placing, drawn last.
+    const jobs: { x: number; y: number; text: string; phase: string; w: number; h: number }[] = [];
+    for (const bend of order.reverse()) {
+      const nums = prog.steps.filter((s) => s.bend.id === bend.id).map((s) => s.index + 1);
+      if (!nums.length) continue;
+      const seg = longestSegment(bend);
+      if (!seg) continue;
+      const phase = this.bendPhase(bend.id);
+      const text = nums.join(" · ");
+      ctx.save();
+      ctx.font = `800 ${phase === "current" ? size + 3 : size}px Inter, "Segoe UI", system-ui, sans-serif`;
+      const h = (phase === "current" ? size + 3 : size) + 12;
+      const w = Math.max(h, ctx.measureText(text).width + 14);
+      ctx.restore();
+      const a = this.toScreen(seg.start);
+      const b = this.toScreen(seg.end);
+      let pos: Vec2 = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+      for (const tt of [0.5, 0.35, 0.65, 0.2, 0.8, 0.1, 0.9]) {
+        const x = a[0] + (b[0] - a[0]) * tt;
+        const y = a[1] + (b[1] - a[1]) * tt;
+        const r = { x: x - w / 2 - 2, y: y - h / 2 - 2, w: w + 4, h: h + 4 };
+        if (!placed.some((p) => overlaps(p, r))) {
+          pos = [x, y];
+          break;
+        }
+      }
+      placed.push({ x: pos[0] - w / 2 - 2, y: pos[1] - h / 2 - 2, w: w + 4, h: h + 4 });
+      jobs.push({ x: pos[0], y: pos[1], text, phase, w, h });
+    }
+    for (const j of jobs.reverse()) {
+      ctx.save();
+      const cur = j.phase === "current";
+      ctx.font = `800 ${cur ? size + 3 : size}px Inter, "Segoe UI", system-ui, sans-serif`;
+      roundRect(ctx, j.x - j.w / 2, j.y - j.h / 2, j.w, j.h, j.h / 2);
+      ctx.fillStyle = cur ? v("--accent") : j.phase === "done" ? v("--text-dim") : v("--label-bg");
+      if (j.phase === "todo") ctx.globalAlpha = 0.9;
+      ctx.fill();
+      ctx.lineWidth = 1.5;
+      ctx.strokeStyle = cur ? v("--accent") : v("--text-dim");
+      ctx.stroke();
+      ctx.fillStyle = cur ? "#fff" : j.phase === "done" ? v("--bg") : v("--text");
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(j.text, j.x, j.y + 0.5);
+      ctx.restore();
+    }
+  }
+
+  /** Back-gauge fingers and X of the current step (program mode). */
+  private drawProgramStop(placed: Rect[], v: (name: string) => string): void {
+    const prog = this.program!;
+    const step = prog.steps[prog.current];
+    if (!step) return;
+    const ctx = this.ctx;
+    const accent = v("--accent");
+    const fingers = step.fingers.filter((f) => f.valid && f.x !== null);
+    if (!fingers.length) {
+      if (/endbend/i.test(step.step.operation)) return; // closing a hem needs no stop
+      // No usable stop data in the file: computed stop proposal.
+      this.autoCache ??= autoDimension(this.outline, this.part!.bends, new Map());
+      const g = this.autoCache?.gauges.find((x) => x.bendIds.includes(step.bend.id));
+      if (g) this.drawGauge(g, accent, true, placed, [], accent);
+      return;
+    }
+    const [la, lb] = step.line;
+    const dx = lb[0] - la[0];
+    const dy = lb[1] - la[1];
+    const dl = Math.hypot(dx, dy) || 1;
+    const foot = (p: Vec2): Vec2 => {
+      const k = ((p[0] - la[0]) * dx + (p[1] - la[1]) * dy) / (dl * dl);
+      return [la[0] + dx * k, la[1] + dy * k];
+    };
+    const gauge = "#ff8a1f";
+    let dimDone = false;
+    for (const f of fingers) {
+      const p = this.toScreen(f.flat);
+      const q = this.toScreen(foot(f.flat));
+      let ux = p[0] - q[0];
+      let uy = p[1] - q[1];
+      const ul = Math.hypot(ux, uy);
+      if (ul < 1e-6) continue;
+      ux /= ul;
+      uy /= ul;
+      // Finger: block outside the part, nose touching the stop edge.
+      const wx = -uy;
+      const wy = ux;
+      ctx.save();
+      ctx.fillStyle = gauge;
+      ctx.strokeStyle = "#0b0d12";
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      const pt = (along: number, across: number) => [p[0] + ux * along + wx * across, p[1] + uy * along + wy * across] as const;
+      const pts = [pt(0, 0), pt(9, -9), pt(30, -9), pt(30, 9), pt(9, 9)];
+      pts.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+      placed.push({ x: Math.min(p[0], p[0] + ux * 30) - 10, y: Math.min(p[1], p[1] + uy * 30) - 10, w: Math.abs(ux * 30) + 20, h: Math.abs(uy * 30) + 20 });
+      if (dimDone) continue;
+      dimDone = true;
+      // X dimension: bend line -> stop, with the value from the machine program.
+      ctx.save();
+      ctx.strokeStyle = accent;
+      ctx.fillStyle = accent;
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.moveTo(q[0], q[1]);
+      ctx.lineTo(p[0], p[1]);
+      ctx.stroke();
+      if (ul > 16) {
+        arrow(ctx, p, q);
+        arrow(ctx, q, p);
+      }
+      ctx.restore();
+      const rTxt = f.r !== null && Math.abs(f.r) > 0.05 ? `  R ${fmt(f.r)}` : "";
+      const text = `X ${fmt(f.x!)}${rTxt}`;
+      ctx.save();
+      ctx.font = `800 ${this.opts.textSize + 4}px Inter, "Segoe UI", system-ui, sans-serif`;
+      const tw = ctx.measureText(text).width + 18;
+      ctx.restore();
+      const th = this.opts.textSize + 14;
+      let mx = (p[0] + q[0]) / 2;
+      let my = (p[1] + q[1]) / 2;
+      if (ul < tw + 20) {
+        // Short: put the value beyond the finger.
+        const reach = 36 + Math.abs(ux) * tw / 2 + Math.abs(uy) * th / 2;
+        mx = p[0] + ux * reach;
+        my = p[1] + uy * reach;
+      }
+      ctx.save();
+      ctx.font = `800 ${this.opts.textSize + 4}px Inter, "Segoe UI", system-ui, sans-serif`;
+      roundRect(ctx, mx - tw / 2, my - th / 2, tw, th, th / 2);
+      ctx.fillStyle = accent;
+      ctx.fill();
+      ctx.fillStyle = "#fff";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(text, mx, my + 0.5);
+      ctx.restore();
+      placed.push({ x: mx - tw / 2, y: my - th / 2, w: tw, h: th });
+    }
   }
 
   private drawGrid(w: number, h: number, color: string): void {

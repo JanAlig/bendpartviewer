@@ -4,6 +4,7 @@ import { flatPatternDxf } from "./core/dxf.ts";
 import { buildFoldModel, bounds3, type FoldModel } from "./core/fold.ts";
 import { flatOutline, ringArea } from "./core/geom.ts";
 import { parseBendpart, type Bend, type Part, type Vec2 } from "./core/model.ts";
+import { buildProgram, type Handling, type Program, type ProgramStep } from "./core/program.ts";
 import { fmt, getLang, setLang, t, type Lang, type TKey } from "./i18n.ts";
 import * as platform from "./platform.ts";
 import { DEFAULT_SETTINGS, normalizeSettings, type Settings } from "./settings.ts";
@@ -34,6 +35,9 @@ const state = {
   fold: 1,
   playing: false,
   foldedSize: null as [number, number, number] | null,
+  program: null as Program | null,
+  step: 0,
+  stepQ: 0,
 };
 
 const $ = <T extends HTMLElement = HTMLElement>(sel: string, root: ParentNode = document) => root.querySelector<T>(sel)!;
@@ -63,6 +67,7 @@ function shell(): string {
       <button data-mode="2d" ${tr("view2d")}></button>
       <button data-mode="split" ${tr("viewSplit")}></button>
       <button data-mode="3d" ${tr("view3d")}></button>
+      <button data-mode="program" class="prog-mode">${icon("program", 15)}<span ${tr("viewProgram")}></span></button>
     </div>
     <button class="btn ghost icon-only" data-action="settings" ${tt("settings")}>${icon("settings")}</button>
   </header>
@@ -127,12 +132,14 @@ function shell(): string {
         <div class="canvas-host" id="host3d"></div>
         <div class="legend" id="legend3d"></div>
         <div class="fold-bar">
+          <span class="fold-step" id="foldStep"></span>
           <button class="tool" data-action="play" ${tt("play")}>${icon("play")}</button>
           <label ${tr("fold")}></label>
           <input type="range" id="foldRange" min="0" max="100" value="100" />
           <output id="foldOut">100%</output>
         </div>
       </section>
+      <aside class="prog-panel" id="progPanel"></aside>
 
       <div class="empty-state" id="emptyState">
         <div class="drop-card">
@@ -285,6 +292,10 @@ function showTooltip(id: string | null, x: number, y: number): void {
 }
 
 function selectBend(id: string | null, scroll = true): void {
+  if (inProgram() && id && state.program) {
+    const s = state.program.steps.find((x) => x.bend.id === id && x.index >= state.step) ?? state.program.steps.find((x) => x.bend.id === id);
+    if (s) return setStep(s.index);
+  }
   state.selectedBend = state.selectedBend === id ? null : id;
   view2d.setHighlight(state.selectedBend);
   view3d.setHighlight(state.selectedBend);
@@ -393,7 +404,20 @@ function renderInfo(): void {
       ${row("machine", esc(part.machine ?? "–"))}
       ${row("upperTool", esc(part.defaultUpperTool ?? "–"))}
       ${row("lowerTool", esc(part.defaultLowerTool ?? "–"))}
-    </dl>`;
+      ${part.bedLength ? row("bedLength", `${fmt(part.bedLength, 0)} mm`) : ""}
+    </dl>
+    ${
+      part.stations.length
+        ? `<div class="info-section">${t("stations")}</div>
+      <ul class="station-list">${[...part.stations]
+        .sort((a, b) => a.left - b.left)
+        .map(
+          (s, i) => `<li><span class="seq">${i + 1}</span><div><b>${esc(s.upper ?? "–")}</b><b>${esc(s.lower ?? "–")}</b>
+            <small>${fmt(s.left, 1)} – ${fmt(s.left + s.length, 1)} mm (${fmt(s.length, 0)})</small></div></li>`,
+        )
+        .join("")}</ul>`
+        : ""
+    }`;
 }
 
 function renderChips(): void {
@@ -414,6 +438,174 @@ function renderChips(): void {
 }
 
 // ---------------------------------------------------------------------------
+// Bend program (operator mode)
+// ---------------------------------------------------------------------------
+
+const inProgram = () => state.settings.viewMode === "program";
+
+/** Bend that stays highlighted when nothing is hovered. */
+function baseHighlight(): string | null {
+  const step = inProgram() ? currentStep() : null;
+  return step ? step.bend.id : state.selectedBend;
+}
+
+function currentStep(): ProgramStep | null {
+  return state.program?.steps[state.step] ?? null;
+}
+
+/** Pushes the program state into the views and the panel. */
+function applyProgram(reframe = false): void {
+  const on = inProgram() && !!state.program;
+  const step = on ? currentStep() : null;
+  view2d.setProgram(on ? state.program!.steps : null, state.step);
+  view3d.setProgramStep(on ? state.program : null, step, state.stepQ, true, reframe);
+  view3d.setHighlight(step ? step.bend.id : state.selectedBend);
+  if (!on && state.model) view3d.setFold(state.fold, true);
+  renderProgram();
+  syncFoldUI();
+}
+
+function setStep(index: number): void {
+  const prog = state.program;
+  if (!prog || !prog.steps.length) return;
+  stopPlay();
+  const next = Math.min(Math.max(index, 0), prog.steps.length - 1);
+  state.step = next;
+  state.stepQ = 0;
+  applyProgram();
+}
+
+function handlingText(h: Handling | null): { text: string; attn: boolean; icon: string } {
+  if (!h) return { text: t("hFirst"), attn: false, icon: "upload" };
+  const a = Math.abs(h.turn);
+  if (h.flip) {
+    if (a === 0) return { text: t("hFlip"), attn: true, icon: "flip" };
+    if (a === 180) return { text: t("hFlipLR"), attn: true, icon: "flip" };
+    return { text: t("hFlipTurn", { a: h.turn }), attn: true, icon: "flip" };
+  }
+  if (a === 0) return { text: t("hSame"), attn: false, icon: "check" };
+  if (a === 180) return { text: t("hTurn180"), attn: true, icon: "rotate" };
+  return { text: t(h.turn > 0 ? "hTurnL" : "hTurnR", { a }), attn: true, icon: "rotate" };
+}
+
+function stationNo(id: string | null): number | null {
+  if (!id || !state.program) return null;
+  const sorted = [...state.program.stations].sort((a, b) => a.left - b.left);
+  const i = sorted.findIndex((s) => s.id === id);
+  return i < 0 ? null : i + 1;
+}
+
+/** Bed with all tool stations to scale, the active one and the part highlighted. */
+function bedDiagram(prog: Program, step: ProgramStep): string {
+  const xs = prog.stations.flatMap((s) => [s.left, s.left + s.length]).concat(step.span);
+  const bed = prog.bedLength ?? Math.max(...xs, 1000) + 100;
+  const W = 300;
+  const sx = (x: number) => (x / bed) * W;
+  const rects = prog.stations
+    .map((s) => {
+      const on = s.id === step.station?.id;
+      const x = sx(s.left);
+      const w = Math.max(sx(s.left + s.length) - x, 2.5);
+      return `<rect x="${x}" y="8" width="${w}" height="12" rx="1.5" class="${on ? "on" : ""}"/><rect x="${x}" y="26" width="${w}" height="12" rx="1.5" class="${on ? "on" : ""}"/>`;
+    })
+    .join("");
+  const part = `<rect x="${sx(step.span[0])}" y="21.5" width="${Math.max(sx(step.span[1]) - sx(step.span[0]), 2)}" height="3" class="part"/>`;
+  const fingers = step.fingers
+    .filter((f) => f.x !== null)
+    .map((f) => `<path d="M${sx(f.pos[0])} 2 l-3.5 -4 h7 z" class="finger" transform="translate(0 4)"/>`)
+    .join("");
+  const ticks = [0, bed / 2, bed]
+    .map((x, i) => `<text x="${sx(x)}" y="52" text-anchor="${["start", "middle", "end"][i]}">${fmt(x, 0)}</text>`)
+    .join("");
+  return `<svg class="bed" viewBox="-4 -4 ${W + 8} 60" preserveAspectRatio="none"><rect x="0" y="40" width="${W}" height="3" class="beam"/>${rects}${part}${fingers}${ticks}</svg>`;
+}
+
+function renderProgram(): void {
+  const panel = $("#progPanel");
+  if (!inProgram()) {
+    panel.innerHTML = "";
+    return;
+  }
+  const prog = state.program;
+  if (!state.part) {
+    panel.innerHTML = "";
+    return;
+  }
+  if (!prog || !prog.steps.length) {
+    panel.innerHTML = `<div class="prog-empty">${icon("info", 22)}<p>${t("progNone")}</p></div>`;
+    return;
+  }
+  const step = prog.steps[state.step];
+  const n = prog.steps.length;
+  const prev = state.step > 0 ? prog.steps[state.step - 1] : null;
+  const sign = step.bend.angle < 0 ? -1 : 1;
+  const ang = formatAngleValue(sign * step.angle);
+  const op = /endbend/i.test(step.step.operation)
+    ? t("opClose")
+    : /prebend/i.test(step.step.operation)
+      ? t("opPrebend")
+      : /stepradius/i.test(step.step.operation)
+        ? t("opStep")
+        : "";
+  const hd = handlingText(step.handling);
+  const gaugeFingers = step.fingers.filter((f) => f.x !== null);
+  const f0 = gaugeFingers[0];
+  const anyValid = gaugeFingers.some((f) => f.valid);
+  const st = step.station;
+  const stNo = stationNo(st?.id ?? null);
+  const toolChange = !!prev && (prev.station?.id ?? null) !== (st?.id ?? null);
+  const chips = prog.steps
+    .map((s) => {
+      const cls = s.index === state.step ? "on" : s.index < state.step ? "done" : "";
+      const flag = s.handling && (s.handling.flip || s.handling.turn) ? " turn" : "";
+      return `<button class="chip-step ${cls}${flag}" data-step="${s.index}" title="${t("bend")} ${esc(s.bend.id)}">${s.index + 1}</button>`;
+    })
+    .join("");
+  const r = f0?.r ?? null;
+  panel.innerHTML = `
+    <div class="prog-head">
+      <button class="btn icon-only big" data-action="stepPrev" title="${t("progPrev")}" ${state.step === 0 ? "disabled" : ""}>${icon("chevL", 22)}</button>
+      <div class="prog-count"><small>${t("progStep")}</small><b>${state.step + 1}</b><span>${t("progOf")} ${n}</span></div>
+      <button class="btn primary icon-only big" data-action="stepNext" title="${t("progNext")}" ${state.step === n - 1 ? "disabled" : ""}>${icon("chevR", 22)}</button>
+    </div>
+    <div class="prog-steps">${chips}</div>
+
+    <section class="prog-card">
+      <h4>${t("progAngle")}</h4>
+      <div class="prog-big angle">${esc(ang)}</div>
+      ${op ? `<span class="badge hem">${esc(op)}</span>` : ""}
+    </section>
+
+    <section class="prog-card handling ${hd.attn ? "attn" : ""}">
+      <h4>${t("progHandling")}</h4>
+      <div class="prog-handling">${icon(hd.icon, 22)}<span>${esc(hd.text)}</span></div>
+    </section>
+
+    <section class="prog-card gauge">
+      <h4>${t("progGauge")}</h4>
+      ${
+        f0
+          ? `<div class="prog-big">X <b>${fmt(f0.x!)}</b><small>mm</small></div>
+             ${r !== null && Math.abs(r) > 0.05 ? `<div class="prog-mid">R <b>${fmt(r)}</b> mm</div>` : ""}
+             <div class="prog-sub">${t("progFingers")}: ${gaugeFingers.map((f) => `Z ${fmt(f.pos[0], 1)}`).join(" · ")}</div>
+             ${anyValid ? "" : `<div class="prog-warn">${t("progGaugeOff")}</div>`}`
+          : /endbend/i.test(step.step.operation)
+            ? `<div class="prog-sub">${t("progNoGaugeHem")}</div>`
+            : `<div class="prog-warn">${t("progNoGauge")}</div>`
+      }
+    </section>
+
+    <section class="prog-card tools ${toolChange ? "attn" : ""}">
+      <h4>${t("progTools")}${stNo ? ` · ${t("progStation", { n: stNo })}` : ""}</h4>
+      <div class="tool-row upper"><i>${icon("punch", 20)}</i><div><small>${t("progUpper")}</small><b>${esc(step.upperTool ?? "–")}</b></div></div>
+      <div class="tool-row lower"><i>${icon("die", 20)}</i><div><small>${t("progLower")}</small><b>${esc(step.lowerTool ?? "–")}</b></div></div>
+      ${st ? `<div class="prog-sub">${fmt(st.left, 1)} – ${fmt(st.left + st.length, 1)} mm · ${fmt(st.length, 0)} mm${st.lowerSegments.length > 1 ? ` (${st.lowerSegments.map((x) => fmt(x, 0)).join(" + ")})` : ""}</div>` : ""}
+      ${prog.stations.length ? bedDiagram(prog, step) : ""}
+      ${toolChange ? `<div class="prog-warn">${t("progToolChange")}</div>` : ""}
+    </section>`;
+}
+
+// ---------------------------------------------------------------------------
 // Loading
 // ---------------------------------------------------------------------------
 
@@ -427,10 +619,20 @@ function rebuildModel(resetCamera: boolean): void {
     console.error(err);
     state.model = null;
     state.foldedSize = null;
+    state.program = null;
     toast(`3D: ${(err as Error).message}`, true);
   }
-  if (resetCamera) view3d.setModel(state.model, state.fold);
-  else view3d.setModel(state.model, state.fold);
+  view3d.setModel(state.model, state.fold);
+  try {
+    state.program = state.model ? buildProgram(state.model) : null;
+  } catch (err) {
+    console.error(err);
+    state.program = null;
+  }
+  if (!resetCamera) state.step = Math.min(state.step, Math.max((state.program?.steps.length ?? 1) - 1, 0));
+  else state.step = 0;
+  state.stepQ = 0;
+  applyProgram(true);
 }
 
 async function loadFile(file: platform.LoadedFile): Promise<void> {
@@ -584,7 +786,8 @@ function openSettings(): void {
       <div class="shortcut-list">
         <span><kbd>Ctrl</kbd> <kbd>O</kbd></span><span>${t("openFile")}</span>
         <span><kbd>←</kbd> <kbd>→</kbd></span><span>${t("prevNext")}</span>
-        <span><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd></span><span>${t("view2d")} / ${t("viewSplit")} / ${t("view3d")}</span>
+        <span><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> <kbd>4</kbd></span><span>${t("view2d")} / ${t("viewSplit")} / ${t("view3d")} / ${t("viewProgram")}</span>
+        <span><kbd>←</kbd> <kbd>→</kbd> <kbd>Enter</kbd></span><span>${t("viewProgram")}: ${t("progPrev")} · ${t("progNext")}</span>
         <span><kbd>F</kbd> <kbd>R</kbd></span><span>${t("fit")} · ${t("rotate")}</span>
         <span><kbd>M</kbd> <kbd>L</kbd> <kbd>Esc</kbd></span><span>${t("measurePoint")} · ${t("measureLine")}</span>
         <span><kbd>A</kbd> <kbd>Shift</kbd>+<kbd>A</kbd></span><span>${t("autoDim")} · ${t("nextRef")}</span>
@@ -646,23 +849,38 @@ function openSettings(): void {
 // View mode, tabs, splitter, fold
 // ---------------------------------------------------------------------------
 
+let sidebarBeforeProgram = false;
 function setViewMode(mode: Settings["viewMode"], save = true): void {
+  const was = state.settings.viewMode;
   state.settings.viewMode = mode;
+  if ((was === "program") !== (mode === "program") || !save) {
+    // Operator mode: the whole width for machine view and step card.
+    if (mode === "program") {
+      sidebarBeforeProgram = $("#body").classList.contains("no-sidebar");
+      $("#body").classList.add("no-sidebar");
+    } else if (was === "program") $("#body").classList.toggle("no-sidebar", sidebarBeforeProgram);
+    stopPlay();
+    state.stepQ = 0;
+    if (state.part) applyProgram(true);
+    else renderProgram();
+  }
   $("#workspace").dataset.mode = mode;
   for (const b of $$("#viewMode button")) b.classList.toggle("active", b.dataset.mode === mode);
   applySplit();
   if (save) {
     saveSettings();
-    requestAnimationFrame(() => {
-      view2d.fit();
-      view3d.frame("iso", false);
-    });
+    requestAnimationFrame(() =>
+      requestAnimationFrame(() => {
+        view2d.fit();
+        view3d.frame(mode === "program" ? "machine" : "iso", false);
+      }),
+    );
   }
 }
 
 function applySplit(): void {
-  const r = state.settings.splitRatio;
-  const split = state.settings.viewMode === "split";
+  const r = state.settings.viewMode === "program" ? Math.min(state.settings.splitRatio, 0.45) : state.settings.splitRatio;
+  const split = state.settings.viewMode === "split" || state.settings.viewMode === "program";
   $("#pane2d").style.flex = split ? `0 0 ${r * 100}%` : "1 1 100%";
   $("#pane3d").style.flex = "1 1 0";
 }
@@ -675,7 +893,9 @@ function setTab(tab: Settings["sidebarTab"]): void {
 
 function syncFoldUI(): void {
   const range = $<HTMLInputElement>("#foldRange");
-  const pct = Math.round(state.fold * 100);
+  const prog = inProgram() && !!state.program?.steps.length;
+  const pct = Math.round((prog ? state.stepQ : state.fold) * 100);
+  $("#foldStep").textContent = prog ? `${t("progStep")} ${state.step + 1}` : "";
   range.value = String(pct);
   range.style.setProperty("--fill", `${pct}%`);
   $("#foldOut").textContent = `${pct}%`;
@@ -691,6 +911,7 @@ function stopPlay(): void {
 
 function togglePlay(): void {
   if (!state.model) return;
+  if (inProgram() && state.program?.steps.length) return playStep();
   if (state.playing) {
     stopPlay();
     view3d.setFold(state.fold, true);
@@ -711,6 +932,32 @@ function togglePlay(): void {
   };
   syncFoldUI();
   playRaf = requestAnimationFrame(step);
+}
+
+/** Animates the current program step from loading to bent. */
+function playStep(): void {
+  const step = currentStep();
+  if (!step) return;
+  if (state.playing) {
+    stopPlay();
+    view3d.setProgramStep(state.program, step, state.stepQ, true);
+    return;
+  }
+  state.playing = true;
+  const from = state.stepQ >= 0.999 ? 0 : state.stepQ;
+  const duration = 1800 * (1 - from);
+  const start = performance.now();
+  const tick = (now: number) => {
+    const k = Math.min(1, (now - start) / Math.max(duration, 1));
+    const e = k < 0.5 ? 2 * k * k : 1 - Math.pow(-2 * k + 2, 2) / 2;
+    state.stepQ = from + (1 - from) * e;
+    view3d.setProgramStep(state.program, step, state.stepQ, k >= 1);
+    syncFoldUI();
+    if (k < 1 && state.playing) playRaf = requestAnimationFrame(tick);
+    else stopPlay();
+  };
+  syncFoldUI();
+  playRaf = requestAnimationFrame(tick);
 }
 
 // ---------------------------------------------------------------------------
@@ -793,6 +1040,8 @@ function bindEvents(): void {
         case "shot2d": return exportImage("2d");
         case "shot3d": return exportImage("3d");
         case "exportDxf": return exportDxf();
+        case "stepPrev": return setStep(state.step - 1);
+        case "stepNext": return setStep(state.step + 1);
       }
     }
     const mode = target.closest<HTMLElement>("#viewMode button");
@@ -805,6 +1054,8 @@ function bindEvents(): void {
     }
     const fileItem = target.closest<HTMLElement>(".file-list li[data-path]");
     if (fileItem) return openPath(fileItem.dataset.path!);
+    const chip = target.closest<HTMLElement>(".chip-step[data-step]");
+    if (chip) return setStep(Number(chip.dataset.step));
     const bendRow = target.closest<HTMLElement>("#bendTable tbody tr[data-bend]");
     if (bendRow) return selectBend(bendRow.dataset.bend!, false);
   });
@@ -812,8 +1063,8 @@ function bindEvents(): void {
   $("#bendTable").addEventListener("mouseover", (e) => {
     const row = (e.target as HTMLElement).closest<HTMLElement>("tr[data-bend]");
     const id = row?.dataset.bend ?? null;
-    view2d.setHighlight(id ?? state.selectedBend);
-    view3d.setHighlight(id ?? state.selectedBend);
+    view2d.setHighlight(id ?? baseHighlight());
+    view3d.setHighlight(id ?? baseHighlight());
   });
   $("#bendTable").addEventListener("mouseleave", () => {
     view2d.setHighlight(state.selectedBend);
@@ -827,12 +1078,21 @@ function bindEvents(): void {
 
   const range = $<HTMLInputElement>("#foldRange");
   range.addEventListener("input", () => {
-    state.fold = Number(range.value) / 100;
+    const value = Number(range.value) / 100;
     stopPlay();
-    view3d.setFold(state.fold, false);
+    if (inProgram() && state.program?.steps.length) {
+      state.stepQ = value;
+      view3d.setProgramStep(state.program, currentStep(), state.stepQ, false);
+    } else {
+      state.fold = value;
+      view3d.setFold(state.fold, false);
+    }
     syncFoldUI();
   });
-  range.addEventListener("change", () => view3d.setFold(state.fold, true));
+  range.addEventListener("change", () => {
+    if (inProgram() && state.program?.steps.length) view3d.setProgramStep(state.program, currentStep(), state.stepQ, true);
+    else view3d.setFold(state.fold, true);
+  });
 
   // Splitter
   const splitter = $("#splitter");
@@ -876,6 +1136,12 @@ function bindEvents(): void {
       $("#body").classList.toggle("no-sidebar");
     } else if (ctrl) {
       return;
+    } else if (inProgram() && state.program?.steps.length && ["arrowright", "arrowleft", "enter", "home", "end"].includes(key)) {
+      e.preventDefault();
+      if (key === "arrowright" || key === "enter") setStep(state.step + 1);
+      else if (key === "arrowleft") setStep(state.step - 1);
+      else if (key === "home") setStep(0);
+      else setStep(state.program.steps.length - 1);
     } else if (key === "arrowright" || key === "pagedown") {
       e.preventDefault();
       stepFile(1);
@@ -885,9 +1151,10 @@ function bindEvents(): void {
     } else if (key === "1") setViewMode("2d");
     else if (key === "2") setViewMode("split");
     else if (key === "3") setViewMode("3d");
+    else if (key === "4" || key === "p") setViewMode(inProgram() ? "split" : "program");
     else if (key === "f") {
       view2d.fit();
-      view3d.frame("iso");
+      view3d.frame(inProgram() ? "machine" : "iso");
     } else if (key === "r") view2d.rotate();
     else if (key === "m") view2d.setMode("point");
     else if (key === "l") view2d.setMode("line");
@@ -958,7 +1225,7 @@ async function main(): Promise<void> {
   view2d.onAutoChange = (on) => $('[data-action="autoDim"]').classList.toggle("active", on);
   view2d.onBendHover = (id, x, y) => {
     showTooltip(id, x, y);
-    view3d.setHighlight(id ?? state.selectedBend);
+    view3d.setHighlight(id ?? baseHighlight());
   };
   view2d.onBendClick = (id) => {
     selectBend(id);
@@ -970,7 +1237,7 @@ async function main(): Promise<void> {
   };
   view3d.onBendHover = (id, x, y) => {
     showTooltip(id, x, y);
-    view2d.setHighlight(id ?? state.selectedBend);
+    view2d.setHighlight(id ?? baseHighlight());
   };
   view3d.onBendClick = (id) => {
     selectBend(id);
