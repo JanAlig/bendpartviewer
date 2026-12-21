@@ -69,7 +69,7 @@ Mouse: wheel = zoom, drag = pan (2D) / rotate (3D), right-drag = pan (3D), doubl
 Requirements: Node.js 20+, Rust (stable), and on Linux the WebKitGTK libraries:
 
 ```bash
-sudo apt install libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+sudo apt install build-essential pkg-config libdbus-1-dev libssl-dev libxdo-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf
 ```
 
 ```bash
