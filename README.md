@@ -1,220 +1,128 @@
-# BPV v3 - Bendpart Visualizer
+# BPV 4 – Bendpart Viewer
 
-BPV v3 is a desktop viewer for Bystronic `.bendpart` files.
+Desktop viewer for Bystronic `.bendpart` files – **Windows and Linux**.
+Flat pattern and folded part side by side, and the bend program step by step at the press brake.
 
-It combines a precise 2D flat-pattern view with a folded 3D sheet-metal view in one application, including measurement tools, persistent settings, and a Windows installer.
+*developed by Jan Alig*
 
----
+**🇩🇪 Deutsche Anleitung mit Bildern: [docs/ANLEITUNG.md](docs/ANLEITUNG.md)**
 
-## English
+![BPV: 2D flat pattern and 3D part](docs/images/viewer.png)
 
-### Overview
+## Features
 
-BPV v3 was built to make `.bendpart` files easier to inspect and understand in daily production work.
+### Viewer
+- 2D flat pattern and folded 3D part side by side (divider can be dragged), dark and light theme
+- Sidebar: all `.bendpart` files of a folder (search, ← → to step through), bend table in bend
+  sequence, part info (material, thickness, flat and folded size, weight, tools, machine)
+- 3D folded from bend radius, thickness and bend deduction; fold animation, X-ray, edges, view presets
+- 2D measuring with snapping (point-to-point, edge-to-edge, angle), DXF export of the flat pattern, PNG export
+- Drag & drop, file association (double-click a `.bendpart` opens BPV), German / English
 
-The application can:
-- open `.bendpart` files stored as plain XML or gzip-compressed XML
-- display the 2D flat pattern
-- display the folded 3D part with material thickness
-- calculate bend radii and folded geometry from the Bendpart surface model
-- show bend angles and tool information
-- measure distances directly in the 2D view
-- store user settings between sessions
+![Fold animation](docs/images/fold.png)
 
-### Main Features
+### Automatic dimensioning
+`A` dimensions every bend from the edge it is gauged against at the press brake – a reachable straight
+outer edge or the flange of an earlier bend – plus the overall size. `Shift+A` switches the stop of the
+selected bend.
 
-- Combined 2D and 3D workspace in one window
-- Accurate folded 3D geometry for sheet-metal parts
-- Material thickness included in the 3D model
-- Bend radii displayed in the folded state
-- Correct top side / underside coloring in 3D
-- 2D measuring tools
-  - line-to-line measurement
-  - point-to-point measurement
-- Bend-line display with angle labels
-- Tool information for bends
-  - default tool combinations stay hidden on the bend line
-  - non-default combinations are shown directly on the bend line
-- Persistent settings
-  - default folder
-  - language: German / English
-  - angle display mode: outside angle / inside angle
-- Bilingual UI
-- Windows installer with:
-  - desktop shortcut
-  - Start menu shortcut
-  - Installed Apps / uninstall entry in Windows
+![Automatic dimensioning](docs/images/autodim.png)
 
-### 2D Viewer
+### Bend program for the operator
+`4` (or **Program**) shows the bend sequence stored in the file by BySoft, step by step:
+bend angle, handling (turn over, rotate), back gauge **X / R** per finger, punch and die with station,
+and the part in the press brake. `Space` plays the whole sequence – bend, take the part out, turn it,
+put it back in, next bend – with the back gauge driving to each position.
 
-The 2D viewer focuses on the flat pattern and supports:
-- outer and inner contours
-- bend lines
-  - angle < 0: red dashed
-  - angle > 0: blue dotted
-  - angle = 0: blue dashed
-- horizontal angle labels with a white background
-- zoom with mouse wheel
-- panning
-- measurement workflow directly on the geometry
+![Bend program](docs/images/program.png)
 
-### 3D Viewer
+| Side view (tools and back stops) | Handling between steps |
+| --- | --- |
+| ![Side view](docs/images/program-side.png) | ![Turning the part over](docs/images/handling.png) |
 
-The 3D viewer builds the folded part from the Bendpart surface model and includes:
-- folded sheet-metal geometry
-- thickness-aware faces
-- bend radii
-- top side / underside / bend face coloring
-- interactive mouse navigation
+- 3D view levels (`V`): whole machine / part with tools and back stops / part only
+- **Setup plan** (`E`): every tool setup to scale – stations, segments, horns, extensions, positions,
+  tool changer or manual – printable
+- **BySoft system folder** (Settings, default `C:\BystronicData\BySoftCam\System`): real punch and die
+  contours, the real machine (frames, ram with tool clamping, table) and back-stop fingers.
+  BPV only reads there: files are opened read-only with full sharing, never written or locked.
+  Without the folder, generic shapes are used.
 
-### Settings
+![Setup plan](docs/images/setup-plan.png)
 
-BPV v3 stores settings in `bendpart_viewer_settings.json`.
+![Press brake](docs/images/machine.png)
 
-Currently supported settings:
-- default folder
-- language
-- angle display mode
+## Install
 
-Angle display modes:
-- `Aussenwinkel` / `Outside angle`: standard display
-- `Innenwinkel` / `Inside angle`: reverse display
+Download the installer from the [releases](../../releases):
 
-Example:
-- `60°` can be displayed as `120°` in inside-angle mode
+| System | File |
+| --- | --- |
+| Windows 10/11 | `BPV_4.x.x_x64-setup.exe` (installer, no admin rights) or `.msi` |
+| Linux (all) | `BPV_4.x.x_amd64.AppImage` – `chmod +x`, then start |
+| Debian / Ubuntu / Mint | `BPV_4.x.x_amd64.deb` – `sudo apt install ./BPV_*.deb` |
+| Fedora / openSUSE | `BPV-4.x.x-1.x86_64.rpm` |
 
-### Installation
+Windows needs the WebView2 runtime (part of Windows 10/11; the installer fetches it if missing).
+Builds of every pull request are attached to its GitHub Actions run (*Artifacts*).
 
-For normal users on Windows:
+## Keyboard shortcuts
 
-1. Download `BPV_V3_Setup.exe` from the GitHub release
-2. Run the installer
-3. Start the program from the desktop shortcut or Start menu
+| Key | Action |
+| --- | --- |
+| `Ctrl+O` / `Ctrl+Shift+O` | Open file / folder |
+| `←` `→` | Previous / next file (in the bend program: previous / next step) |
+| `1` `2` `3` `4` | 2D / split / 3D / bend program |
+| `Enter` | Bend program: next step |
+| `Space` | Play fold animation / bend sequence |
+| `V` / `E` | Bend program: 3D view level / setup plan |
+| `F` | Fit views |
+| `R` | Rotate 2D view by 90° |
+| `M` / `L` | Point-to-point / edge-to-edge measure |
+| `A` / `Shift+A` | Auto-dimension / switch the stop of the selected bend |
+| `Esc` / `Del` | Cancel / clear dimensions |
+| `Ctrl+B` | Show / hide sidebar |
 
-Notes:
-- intended for modern 64-bit Windows systems
-- Python is not required on the target machine
+Mouse: wheel = zoom, drag = pan (2D) / rotate (3D), right-drag = pan (3D), double-click = fit.
 
+## Development
 
-
-### Development
-
-Main entry file:
-
-- `BendPartViewer_V3.py`
-
-Example start commands:
+Requirements: Node.js 20+, Rust (stable); on Linux the WebKitGTK libraries:
 
 ```bash
-python BendPartViewer_V3.py
-python BendPartViewer_V3.py path\to\part.bendpart
-python BendPartViewer_V3.py path\to\folder
+sudo apt install build-essential pkg-config libdbus-1-dev libssl-dev libxdo-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf
 ```
 
----
-
-## Deutsch
-
-### Überblick
-
-BPV v3 ist ein Desktop-Viewer für Bystronic `.bendpart` Dateien.
-
-Die Anwendung wurde dafür gemacht, `.bendpart` Dateien im Alltag schneller und klarer zu prüfen.
-
-Sie kann:
-- `.bendpart` Dateien als normales XML oder gzip-komprimiertes XML öffnen
-- die 2D-Abwicklung anzeigen
-- das gefaltete 3D-Bauteil mit Materialdicke anzeigen
-- Biegeradien und die gefaltete Geometrie aus dem Bendpart-Surface-Modell berechnen
-- Biegewinkel und Werkzeuginformationen anzeigen
-- Abstände direkt in der 2D-Ansicht messen
-- Benutzereinstellungen dauerhaft speichern
-
-### Hauptfunktionen
-
-- Kombinierte 2D- und 3D-Ansicht in einem Fenster
-- Exakte gefaltete 3D-Geometrie für Blechbauteile
-- Materialdicke im 3D-Modell enthalten
-- Biegeradien im gefalteten Zustand sichtbar
-- Korrekte Farbtrennung für Oberseite / Unterseite / Biegebereiche
-- 2D-Messfunktionen
-  - Linien-zu-Linien-Messung
-  - Punkt-zu-Punkt-Messung
-- Anzeige von Biegelinien mit Winkeltexten
-- Werkzeuganzeige für Biegungen
-  - Standardkombinationen werden auf der Biegelinie nicht angezeigt
-  - abweichende Kombinationen werden direkt auf der Biegelinie angezeigt
-- Persistente Einstellungen
-  - Standardordner
-  - Sprache: Deutsch / Englisch
-  - Winkelanzeige: Aussenwinkel / Innenwinkel
-- Zweisprachige Oberfläche
-- Windows-Installer mit:
-  - Desktop-Verknüpfung
-  - Startmenü-Eintrag
-  - Eintrag in den installierten Programmen von Windows
-
-### 2D-Ansicht
-
-Die 2D-Ansicht konzentriert sich auf die Abwicklung und unterstützt:
-- Außen- und Innenkonturen
-- Biegelinien
-  - Winkel < 0: rot gestrichelt
-  - Winkel > 0: blau punktiert
-  - Winkel = 0: blau gestrichelt
-- horizontale Winkeltexte mit weißem Hintergrund
-- Zoom mit dem Mausrad
-- Pan / Verschieben
-- Messfunktionen direkt auf der Geometrie
-
-### 3D-Ansicht
-
-Die 3D-Ansicht baut das gefaltete Teil aus dem Bendpart-Surface-Modell auf und enthält:
-- gefaltete Blechgeometrie
-- Flächen mit Materialdicke
-- Biegeradien
-- Farbtrennung für Oberseite, Unterseite und Biegebereiche
-- interaktive Mausnavigation
-
-### Einstellungen
-
-BPV v3 speichert die Einstellungen in `bendpart_viewer_settings.json`.
-
-Aktuell unterstützt:
-- Standardordner
-- Sprache
-- Winkelanzeige
-
-Modi für die Winkelanzeige:
-- `Aussenwinkel`: Standardanzeige
-- `Innenwinkel`: umgekehrte Anzeige
-
-Beispiel:
-- `60°` kann im Modus `Innenwinkel` als `120°` angezeigt werden
-
-### Installation
-
-Für normale Windows-Benutzer:
-
-1. `BPV_V3_Setup.exe` aus dem GitHub-Release herunterladen
-2. Installer starten
-3. Programm über Desktop oder Startmenü öffnen
-
-Hinweise:
-- gedacht für aktuelle 64-Bit-Windows-Systeme
-- auf dem Zielrechner ist keine Python-Installation nötig
-
-
-### Entwicklung
-
-Zentrale Datei:
-
-- `BendPartViewer_V3.py`
-
-Beispielaufrufe:
+On Windows: Git, Node.js LTS, Rust (rustup) and the Visual Studio Build Tools ("Desktop development with C++").
 
 ```bash
-python BendPartViewer_V3.py
-python BendPartViewer_V3.py pfad\zur\datei.bendpart
-python BendPartViewer_V3.py pfad\zum\ordner
+npm ci
+npm test               # parser, 3D fold, bend program and tool tests on all samples
+npm run tauri dev      # desktop app with hot reload
+npm run tauri build    # installers in src-tauri/target/release/bundle/
+npm run dev            # browser only: http://localhost:1420/?sample=Ash%20Pan
 ```
+
+GitHub Actions tests and builds Windows and Linux installers on every push and pull request;
+a tag `v*` creates a draft release with all installers.
+
+### Project layout
+
+```
+src/core/      file format, geometry, 3D folding, bend program, tools / machine library, auto-dimensioning, DXF
+src/ui/        2D canvas view, 3D view, press brake scene, setup plan, icons
+src/main.ts    application shell, sidebar, program panel, settings, shortcuts
+src-tauri/     Rust: read-only file access, gzip, settings, dialogs, installer config
+samples/       example .bendpart files and a few BySoft tool contours
+docs/          German guide and screenshots
+legacy/        BPV v3 (Python/Tk), kept for reference
+```
+
+### How the 3D model is built
+
+Every `BendSurface` is a flat plate of the flat pattern; neighbouring plates meet at the bend line in
+the middle of the bend zone. Its width is the bend allowance from the file's `BendDeduction`
+(fallback: DIN 6935 k-factor). Folding rolls the zone onto a cylinder with the inner `BendRadius`, so
+flanges come out at their outer dimensions. `npm test` checks every sample: angle between plates =
+bend angle, no gap at the seams, 0 % = flat pattern, short flanges = Bysoft's `AmsBack/FrontFlangeLength`,
+and for the bend program that the stop edge sits at the file's back-gauge X / Z.
