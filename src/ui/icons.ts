@@ -11,6 +11,7 @@ const P: Record<string, string> = {
   program: '<path d="M4 6h16M4 12h10M4 18h7"/><path d="m15 15 3 3 4-5" stroke-width="2.2"/>',
   flip: '<path d="M3 12h18" stroke-dasharray="2 2.5"/><path d="M7 9V5h10v4M7 15v4h10v-4"/><path d="m17 5 2.5 2M17 19l2.5-2"/>',
   plan: '<rect x="3" y="4" width="18" height="16" rx="1.5"/><path d="M3 10h18M3 15h18M9 4v6M14 4v6M7 15v5M12 15v5M17 15v5"/>',
+  press: '<path d="M3 21V5l3-2h1v18M21 21V5l-3-2h-1v18"/><path d="M7 7h10v4H7zM10 11v2l2 2 2-2v-2M7 17h10v4H7z"/>',
   check: '<path d="m5 12.5 4.5 4.5L19 7.5"/>',
   punch: '<path d="M7 3h10v6h-3v6l-2 4-2-4V9H7z"/>',
   die: '<path d="M3 19V9h6l3 5 3-5h6v10z"/>',

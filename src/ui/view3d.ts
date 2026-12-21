@@ -7,7 +7,7 @@ import { CSS2DObject, CSS2DRenderer } from "three/addons/renderers/CSS2DRenderer
 import { mergeVertices } from "three/addons/utils/BufferGeometryUtils.js";
 import type { FoldModel, GroupKind } from "../core/fold.ts";
 import { APPROACH, PUNCH_LIFT, type Program, type ProgramStep } from "../core/program.ts";
-import { MACHINE_TO_VIEW, MachineScene } from "./machine3d.ts";
+import { MACHINE_TO_VIEW, MachineScene, type ScreenInfo } from "./machine3d.ts";
 import type { ToolLibrary } from "../core/tools.ts";
 
 export interface View3DColors {
@@ -17,7 +17,7 @@ export interface View3DColors {
   radius: string;
 }
 
-export type ViewPreset = "iso" | "front" | "top" | "right" | "machine";
+export type ViewPreset = "iso" | "front" | "top" | "right" | "machine" | "overview";
 export type Projection = "persp" | "ortho";
 
 interface GroupMesh {
@@ -43,6 +43,8 @@ const DIRS: Record<ViewPreset, THREE.Vector3> = {
   right: new THREE.Vector3(1, 0, 0.0001),
   // Operator's view at the press brake: from the front, a little above and left.
   machine: new THREE.Vector3(-0.85, -1, 0.42),
+  // The whole press brake, from the front left.
+  overview: new THREE.Vector3(-0.75, -1, 0.5),
 };
 
 const rigidToMatrix = (p: { r: number[]; t: number[] }) =>
@@ -81,6 +83,8 @@ export class View3D {
   private machineStep: ProgramStep | null = null;
   private tools: ToolLibrary | null = null;
 
+  /** Text for the control pendant screen of a program step. */
+  formatScreen: ((step: ProgramStep) => ScreenInfo) | null = null;
   formatTag: (bendId: string) => { text: string; dir: number } = (id) => ({ text: id, dir: 0 });
   onBendHover: (id: string | null, x: number, y: number) => void = () => {};
   onBendClick: (id: string) => void = () => {};
@@ -93,6 +97,7 @@ export class View3D {
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.0;
     this.renderer.shadowMap.enabled = true;
+    this.renderer.localClippingEnabled = true;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.domElement.className = "view-canvas";
     host.appendChild(this.renderer.domElement);
@@ -274,6 +279,8 @@ export class View3D {
     m.setPosition(centre.sub(rc));
     this.placePart(m, reshape ? positions : null, true);
     this.machine!.setPunch(this.model.thickness + PUNCH_LIFT);
+    // The back gauge drives to the next position while the part is handled.
+    this.machine!.setGaugeBlend(from, to, Math.min(1, Math.max(0, (k - 0.2) / 0.6)));
   }
 
   private ensureMachine(program: Program, step: ProgramStep): { created: boolean } {
@@ -284,10 +291,13 @@ export class View3D {
       this.machineProgram = program;
       this.scene.add(this.machine.group);
       for (const tag of this.tags) tag.obj.visible = false;
+      // Workshop haze: the floor fades out into the background.
+      const light = document.documentElement.dataset.theme === "light";
+      this.scene.fog = new THREE.Fog(light ? "#e4e8ef" : "#151820", 9000, 26000);
       created = true;
     }
     if (this.machineStep !== step) {
-      this.machine.setStep(step);
+      this.machine.setStep(step, this.formatScreen?.(step));
       this.machineStep = step;
     }
     return { created };
@@ -325,6 +335,7 @@ export class View3D {
 
   private leaveMachine(): void {
     if (!this.machine) return;
+    this.scene.fog = null;
     this.scene.remove(this.machine.group);
     this.machine.dispose();
     this.machine = null;
@@ -417,8 +428,25 @@ export class View3D {
 
   frame(preset: ViewPreset, animate = true): void {
     if (this.machine && preset === "iso") preset = "machine";
-    const box = new THREE.Box3().setFromObject(this.root);
     if (this.machine) {
+      // Side view at the machine: cut away the right side frame and tools beyond the part.
+      if (preset === "right") {
+        this.root.updateMatrixWorld(true);
+        const pb = new THREE.Box3().setFromObject(this.root, true);
+        this.machine.setSection(pb.max.x + 40);
+      } else this.machine.setSection(null);
+    }
+    if (!this.machine && preset === "overview") preset = "iso";
+    this.root.updateMatrixWorld(true);
+    const box = new THREE.Box3().setFromObject(this.root, true);
+    if (preset === "overview" && this.machine) {
+      // The whole machine (without the floor plane).
+      this.machine.group.updateMatrixWorld(true);
+      this.machine.body.traverse((o) => {
+        if (o instanceof THREE.Mesh && !(o.geometry instanceof THREE.PlaneGeometry)) box.expandByObject(o);
+      });
+    }
+    if (this.machine && preset !== "overview") {
       this.machine.group.updateMatrixWorld(true);
       box.expandByObject(this.machine.focus, true);
     }
@@ -515,6 +543,19 @@ export class View3D {
   /** Ground shadow plane and shadow camera around the part. */
   private updateStage(): void {
     const box = new THREE.Box3().setFromObject(this.root);
+    if (this.machine) {
+      // Shadows over the whole machine.
+      this.machine.group.updateMatrixWorld(true);
+      this.machine.body.traverse((o) => {
+        if (o instanceof THREE.Mesh && !(o.geometry instanceof THREE.PlaneGeometry)) box.expandByObject(o);
+      });
+      const want = 4096;
+      if (this.sun.shadow.mapSize.x !== want) {
+        this.sun.shadow.mapSize.set(want, want);
+        this.sun.shadow.map?.dispose();
+        this.sun.shadow.map = null;
+      }
+    }
     if (box.isEmpty()) {
       this.ground.visible = false;
       return;
@@ -528,7 +569,8 @@ export class View3D {
     this.floor.visible = !this.machine;
     this.floor.position.set(center.x, center.y, box.min.z - r * 0.006);
     this.floor.scale.set(r * 2.6, r * 2.6, 1);
-    this.sun.position.set(center.x + r * 0.5, center.y - r * 0.35, center.z + r * 1.3);
+    if (this.machine) this.sun.position.set(center.x - r * 0.35, center.y - r * 0.55, center.z + r * 0.9);
+    else this.sun.position.set(center.x + r * 0.5, center.y - r * 0.35, center.z + r * 1.3);
     this.sun.target.position.copy(center);
     const cam = this.sun.shadow.camera;
     cam.left = -r * 1.2;

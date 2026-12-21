@@ -1822,3 +1822,11 @@ dialog.plan-dlg {
 .workspace[data-mode="program"] .fold-bar .prog-only {
   display: grid;
 }
+
+.toolbar .prog-only {
+  display: none;
+}
+
+.workspace[data-mode="program"] .toolbar .prog-only {
+  display: grid;
+}

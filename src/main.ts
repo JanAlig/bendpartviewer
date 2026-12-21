@@ -124,6 +124,7 @@ function shell(): string {
           <button class="tool" data-action="front" ${tt("front")}>${icon("front")}</button>
           <button class="tool" data-action="top" ${tt("top")}>${icon("topView")}</button>
           <button class="tool" data-action="right" ${tt("right")}>${icon("right")}</button>
+          <button class="tool prog-only" data-action="overview" ${tt("overview")}>${icon("press")}</button>
           <span class="sep"></span>
           <button class="tool" data-action="edges" ${tt("edges")}>${icon("edges")}</button>
           <button class="tool" data-action="xray" ${tt("xray")}>${icon("xray")}</button>
@@ -1253,6 +1254,7 @@ function bindEvents(): void {
         case "front":
         case "top":
         case "right":
+        case "overview":
           return view3d.frame(a as ViewPreset);
         case "edges":
           state.settings.showEdges = !state.settings.showEdges;
@@ -1469,6 +1471,24 @@ async function main(): Promise<void> {
   view2d.onBendClick = (id) => {
     selectBend(id);
     setTab("bends");
+  };
+  view3d.formatScreen = (step) => {
+    const fingers = step.fingers.filter((f) => f.x !== null);
+    const same = fingers.every((f) => Math.abs(f.x! - fingers[0].x!) < 0.005);
+    const gauge = fingers.length
+      ? same
+        ? [`X ${fmt(fingers[0].x!)}`]
+        : fingers.map((f) => `X${f.index} ${fmt(f.x!)}`)
+      : ["—"];
+    const sign = step.bend.angle < 0 ? -1 : 1;
+    return {
+      step: step.index + 1,
+      steps: state.program?.steps.length ?? 1,
+      angle: formatAngleValue(sign * step.angle),
+      gauge,
+      tools: [step.upperTool, step.lowerTool].filter(Boolean).join("  /  "),
+      handling: handlingText(step.handling).text,
+    };
   };
   view3d.formatTag = (id) => {
     const b = state.part?.bends.find((x) => x.id === id);

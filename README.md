@@ -33,6 +33,10 @@ BPV 4 is a complete rewrite with [Tauri](https://tauri.app) (Rust) and a web UI 
   The bend animation is like at the machine: the punch comes down onto the sheet first, then pushes it
   into the die between the shoulders. `Space` plays the whole sequence: bend, take the part out, turn it
   as needed (animated), put it back in, next bend. Each back-gauge finger shows its own X / R.
+  The whole press brake is modelled (generic design, sized from the bed length): side frames, table,
+  ram with hydraulic cylinders and clamps, back gauge with crossbar, carriages and fingers that drive
+  to each step's position, control pendant showing the step, foot switch, safety laser, workshop floor.
+  3D toolbar: *whole machine* overview; the right-side view cuts the machine open at the part.
 - **Setup plan** (`E` or the button on the tool card): every tool setup to scale – stations, segments
   left to right with lengths, horns, extensions, positions from the left end of the bed, tool changer
   or manual – plus a table; printable. Only the setup of the current step is on the machine in 3D.
@@ -154,7 +158,11 @@ BPV 4 ist komplett neu gebaut mit [Tauri](https://tauri.app) (Rust) und einer We
   `←` `→` / `Enter` blättern durch die Schritte. Die Biegeanimation läuft wie an der Maschine: erst fährt
   der Stempel aufs Blech, dann drückt er es zwischen den Matrizenschultern ins V. `Leertaste` spielt die
   ganze Folge ab: biegen, Teil herausnehmen, wenn nötig drehen/wenden (animiert), einlegen, nächste Biegung.
-  Jeder Anschlagfinger zeigt sein eigenes X / R.
+  Jeder Anschlagfinger zeigt sein eigenes X / R. Die ganze Abkantpresse ist nachgebaut (generisches Design,
+  Grösse aus der Tischlänge): Ständer, Tisch, Oberwange mit Hydraulikzylindern und Klemmen, Hinteranschlag mit
+  Traverse, Schlitten und Fingern, die pro Schritt auf ihre Position fahren, Bedienpult mit Schrittanzeige,
+  Fussschalter, Lasersicherung, Hallenboden. 3D-Werkzeugleiste: *ganze Maschine*; die Seitenansicht schneidet
+  die Maschine beim Teil auf.
 - **Einrichtplan** (`E` oder Knopf in der Werkzeug-Karte): jede Werkzeugeinrichtung massstäblich – Stationen,
   Segmente von links nach rechts mit Längen, Hörner, Verlängerungen, Positionen ab linkem Tischende,
   Werkzeugwechsler oder manuell – plus Tabelle, druckbar. In 3D steht nur die Einrichtung des aktuellen Schritts.
