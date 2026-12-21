@@ -13,6 +13,7 @@ import type { Program, ProgramStep } from "../core/program.ts";
 import type { StationSide, ToolStation } from "../core/model.ts";
 import { fmt } from "../i18n.ts";
 import { dieOpening, type ToolLibrary } from "../core/tools.ts";
+import type { ExtensionDef, MachineDef, PartDef } from "../core/machinelib.ts";
 
 /** Machine -> view coordinates. */
 export const MACHINE_TO_VIEW = new THREE.Matrix4().set(1, 0, 0, 0, 0, 0, -1, 0, 0, 1, 0, 0, 0, 0, 0, 1);
@@ -148,6 +149,9 @@ const PARK_X = 600;
 
 interface FingerUnit {
   group: THREE.Group; // finger + arm, at (Z, R, -X)
+  /** Real finger model (BySoft back stop), placed by its reference point. */
+  model: THREE.Group | null;
+  def: MachineDef["backStops"][number] | null;
   arm: THREE.Mesh;
   carriage: THREE.Group; // on the crossbar, at (Z, GAUGE_Y, crossbar z)
   label: CSS2DObject;
@@ -160,6 +164,7 @@ interface GaugePos {
   r: number;
   z: number;
   on: boolean;
+  ref: number;
 }
 
 /** Text on the control pendant screen. */
@@ -302,6 +307,8 @@ export class MachineScene {
   private dark: THREE.MeshStandardMaterial;
   private chrome: THREE.MeshStandardMaterial;
   private fingerMat: THREE.MeshStandardMaterial;
+  private glass!: THREE.MeshPhysicalMaterial;
+  private ramMat!: THREE.MeshStandardMaterial;
   private accent: THREE.MeshStandardMaterial;
   private thickness: number;
   private activeStation: string | null = null;
@@ -317,13 +324,23 @@ export class MachineScene {
   private laser!: THREE.Mesh;
   private punchTop = PUNCH_H;
   private dieBottom = DIE_H;
+  private dieTop = DIE_H;
+
+  private machine: MachineDef | null;
+  private exts: Map<string, ExtensionDef>;
+  /** Real machine: frames, lower part and table stand on the floor (moved with the die height). */
+  private standing = new THREE.Group();
 
   constructor(
     private program: Program,
     thickness: number,
     tools: ToolLibrary | null = null,
+    machine: MachineDef | null = null,
+    exts: Map<string, ExtensionDef> | null = null,
   ) {
     this.tools = tools;
+    this.machine = machine;
+    this.exts = exts ?? new Map();
     this.thickness = thickness;
     const std = (color: string, extra: THREE.MeshStandardMaterialParameters = {}) => {
       const m = new THREE.MeshStandardMaterial({ color, metalness: 0.55, roughness: 0.38, ...extra });
@@ -337,10 +354,13 @@ export class MachineScene {
     this.dark = std("#16191f", { metalness: 0.3, roughness: 0.6 });
     this.chrome = std("#e8edf3", { metalness: 1, roughness: 0.12 });
     this.accent = std("#ef3340", { metalness: 0.3, roughness: 0.4 });
+    this.glass = new THREE.MeshPhysicalMaterial({ color: "#9fc4e8", metalness: 0, roughness: 0.05, transparent: true, opacity: 0.28, depthWrite: false, side: THREE.DoubleSide });
+    this.mats.push(this.glass);
+    this.ramMat = std("#3b4350", { metalness: 0.45, roughness: 0.45 });
     this.fingerMat = std("#ff8a1f", { metalness: 0.25, roughness: 0.4, emissive: new THREE.Color("#ff6a00"), emissiveIntensity: 0.18 });
 
     const xs = program.stations.flatMap((st) => [st.left, st.left + st.length]);
-    this.bedLen = program.bedLength ?? (xs.length ? Math.max(...xs) + 300 : 2500);
+    this.bedLen = machine?.width ?? program.bedLength ?? (xs.length ? Math.max(...xs) + 300 : 2500);
 
     const c = document.createElement("canvas");
     c.width = 800;
@@ -353,7 +373,8 @@ export class MachineScene {
     this.group.matrix.copy(MACHINE_TO_VIEW);
     this.ram.add(this.ramInner);
     this.group.add(this.body, this.tooling, this.punches, this.ram, this.gauge, this.focus);
-    this.buildBody();
+    if (machine) this.buildRealBody(machine);
+    else this.buildBody();
     this.buildGauge();
   }
 
@@ -372,6 +393,132 @@ export class MachineScene {
   }
 
   // ---------------------------------------------------------------- body
+
+  /**
+   * Machine part model -> machine frame: x = c + ox, y = b + oy, z = -(a + oa).
+   * Flat (CAD-like) shading, transparent shapes as glass.
+   */
+  private partMeshes(part: PartDef, mat: THREE.Material, ox: number, oy: number, oa: number): THREE.Group {
+    const g = new THREE.Group();
+    const m = new THREE.Matrix4().set(0, 0, 1, ox, 0, 1, 0, oy, -1, 0, 0, -oa, 0, 0, 0, 1);
+    for (const md of part.meshes) {
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute("position", new THREE.BufferAttribute(md.positions, 3));
+      geo.setIndex(new THREE.BufferAttribute(md.index, 1));
+      const flat = geo.toNonIndexed();
+      geo.dispose();
+      flat.computeVertexNormals();
+      const mesh = new THREE.Mesh(flat, md.transparency > 0 ? this.glass : mat);
+      mesh.castShadow = md.transparency === 0;
+      mesh.receiveShadow = true;
+      g.add(mesh);
+    }
+    g.matrixAutoUpdate = false;
+    g.matrix.copy(m);
+    return g;
+  }
+
+  /** Extrudes a contour (a, b) along the bed from x0 to x1 (machine frame, z = -(a + oa), y = b + oy). */
+  private contourMesh(contour: [number, number][], x0: number, x1: number, oy: number, oa: number, mat: THREE.Material): THREE.Mesh {
+    const mesh = extrude(contour.map(([a, b]) => [-(a + oa), b + oy] as [number, number]), x0, x1, mat);
+    return mesh;
+  }
+
+  private buildRealBody(def: MachineDef): void {
+    const L = def.width;
+    const b = this.body;
+    b.add(this.standing);
+    const st = this.standing;
+    // Table top at y = 0 of the standing group (the group moves down by the die height).
+    const tableH = def.table?.lowerContact ? -def.table.lowerContact[1] : def.table?.height ?? 145;
+    const lowerTop = def.lower?.upperContact ?? [-75, 830];
+    const floor = -(tableH + lowerTop[1]);
+    const oa = -lowerTop[0]; // lower part and frames: depth shift to the die centre
+    if (def.table?.contour.length) {
+      const ta = def.table.upperContact?.[0] ?? 0;
+      st.add(this.contourMesh(def.table.contour as [number, number][], 0, def.table.depth ?? L, 0, -ta, this.steel));
+    }
+    if (def.lower) st.add(this.partMeshes(def.lower, this.cover, 0, floor, oa));
+    const leftX = def.cylinderOffset;
+    const rightX = L - def.cylinderOffset - def.sideFrameWidth;
+    if (def.left) st.add(this.partMeshes(def.left, this.paint, leftX, floor, oa));
+    if (def.right) st.add(this.partMeshes(def.right, this.paint, rightX, floor, oa));
+    if (def.upper) {
+      const uc = def.left?.upperContact ?? [-117.5, 3315];
+      st.add(this.partMeshes(def.upper, this.cover, leftX, floor + uc[1], oa + uc[0]));
+    }
+    // Ram (moves with the punches; y = 0 at the clamp line = top of the punch).
+    if (def.beam) this.ramInner.add(this.partMeshes(def.beam, this.ramMat, 0, 0, 0));
+
+    // Floor and safety marking, foot switch, pendant (not part of the BySoft model).
+    this.buildSurroundings(L, floor, st);
+    // Safety laser below the punch tip.
+    const laserMat = new THREE.MeshBasicMaterial({ color: "#ff2a2a", transparent: true, opacity: 0.55, depthWrite: false });
+    this.mats.push(laserMat);
+    this.laser = new THREE.Mesh(new THREE.CylinderGeometry(0.9, 0.9, L, 8), laserMat);
+    this.laser.rotation.z = Math.PI / 2;
+    this.laser.position.set(L / 2, -8, 8);
+    this.ram.add(this.laser);
+  }
+
+  /** Workshop floor with safety marking, foot switch and control pendant. */
+  private buildSurroundings(L: number, floorY: number, parent: THREE.Object3D): void {
+    const floorTex = floorTexture();
+    floorTex.repeat.set((L + 30000) / 500, 60);
+    const floorMat = new THREE.MeshStandardMaterial({ map: floorTex, metalness: 0.1, roughness: 0.85 });
+    this.mats.push(floorMat);
+    this.floorMats.push(floorMat);
+    const floor = new THREE.Mesh(new THREE.PlaneGeometry(L + 30000, 30000), floorMat);
+    floor.rotation.x = -Math.PI / 2;
+    floor.position.set(L / 2, floorY, -400);
+    floor.receiveShadow = true;
+    parent.add(floor);
+    const hz = hazardTexture();
+    const front = 1100;
+    const back = -2400;
+    const x0 = -900;
+    const x1 = L + 900;
+    const stripe = (len: number, x: number, z: number, along: "x" | "z") => {
+      const t = hz.clone();
+      t.needsUpdate = true;
+      t.repeat.set(len / 220, 1);
+      const m = new THREE.MeshStandardMaterial({ map: t, roughness: 0.7 });
+      this.mats.push(m);
+      this.floorMats.push(m);
+      const mesh = new THREE.Mesh(new THREE.PlaneGeometry(len, 70), m);
+      mesh.rotation.x = -Math.PI / 2;
+      if (along === "z") mesh.rotation.z = Math.PI / 2;
+      mesh.position.set(x, floorY + 0.6, z);
+      mesh.receiveShadow = true;
+      parent.add(mesh);
+    };
+    stripe(x1 - x0, (x0 + x1) / 2, front, "x");
+    stripe(x1 - x0, (x0 + x1) / 2, back, "x");
+    stripe(front - back, x0, (front + back) / 2, "z");
+    stripe(front - back, x1, (front + back) / 2, "z");
+    const foot = new THREE.Group();
+    foot.add(roundBox(300, 110, 260, 20, this.accent));
+    foot.add(box(240, 18, 120, this.dark, 0, 50, 40));
+    foot.position.set(L / 2 - 350, floorY + 55, 760);
+    foot.rotation.y = 0.15;
+    parent.add(foot);
+    // Control pendant on a stand at the front left.
+    const pendant = new THREE.Group();
+    pendant.add(roundBox(640, 430, 70, 22, this.dark));
+    const screenMat = new THREE.MeshBasicMaterial({ map: this.screenTex, toneMapped: false });
+    this.mats.push(screenMat);
+    const screen = new THREE.Mesh(new THREE.PlaneGeometry(580, 362), screenMat);
+    screen.position.set(0, 8, 36);
+    pendant.add(screen);
+    pendant.add(box(640, 26, 60, this.accent, 0, -228, 0));
+    const px = -420;
+    const py = floorY + 1650;
+    pendant.position.set(px, py, 560);
+    pendant.rotation.set(-0.18, 0.5, 0);
+    parent.add(pendant);
+    parent.add(cylinder(30, py - floorY - 200, this.chrome, px, floorY + (py - floorY - 200) / 2, 520));
+    parent.add(roundBox(420, 30, 420, 12, this.dark).translateX(px).translateY(floorY + 15).translateZ(520));
+  }
 
   private buildBody(): void {
     const L = this.bedLen;
@@ -526,48 +673,82 @@ export class MachineScene {
 
   private buildGauge(): void {
     const L = this.bedLen;
+    const real = this.machine?.backStops.length ? this.machine : null;
     this.crossbar = new THREE.Group();
-    const span = L + 2 * FRAME_GAP - 100;
-    this.crossbar.add(box(span, 110, 120, this.paint, L / 2, GAUGE_Y - 55, 0));
-    this.crossbar.add(box(span, 14, 40, this.steel, L / 2, GAUGE_Y + 7, 30)); // linear guide
-    this.crossbar.add(box(span, 10, 10, this.accent, L / 2, GAUGE_Y - 20, 62));
-    for (const x of [-FRAME_GAP + 50, L + FRAME_GAP - 50]) this.crossbar.add(box(110, 150, 180, this.dark, x, GAUGE_Y - 40, 0));
+    if (real) {
+      // Gauge bridge between the side frames.
+      const x0 = real.cylinderOffset + real.sideFrameWidth + 20;
+      const x1 = L - real.cylinderOffset - real.sideFrameWidth - 20;
+      this.crossbar.add(box(x1 - x0, 90, 110, this.ramMat, (x0 + x1) / 2, 0, 0));
+      this.crossbar.add(box(x1 - x0, 12, 36, this.steel, (x0 + x1) / 2, 51, 20));
+      this.crossbar.add(box(x1 - x0, 8, 8, this.accent, (x0 + x1) / 2, 20, 57));
+    } else {
+      const span = L + 2 * FRAME_GAP - 100;
+      this.crossbar.add(box(span, 110, 120, this.paint, L / 2, GAUGE_Y - 55, 0));
+      this.crossbar.add(box(span, 14, 40, this.steel, L / 2, GAUGE_Y + 7, 30)); // linear guide
+      this.crossbar.add(box(span, 10, 10, this.accent, L / 2, GAUGE_Y - 20, 62));
+      for (const x of [-FRAME_GAP + 50, L + FRAME_GAP - 50]) this.crossbar.add(box(110, 150, 180, this.dark, x, GAUGE_Y - 40, 0));
+    }
     this.gauge.add(this.crossbar);
-    const count = Math.max(2, ...this.program.steps.map((s) => s.fingers.length));
+    const count = Math.max(real?.backStops.length ?? 2, ...this.program.steps.map((s) => s.fingers.length));
     for (let i = 0; i < count; i++) {
       const nose = Math.max(this.thickness + 5, 10);
       const group = new THREE.Group();
-      // Stepped stop finger: low nose in front, higher step behind.
-      const profile: [number, number][] = [
-        [0, -3], [0, nose], [-9, nose], [-9, nose + 16], [-22, nose + 16], [-30, nose + 26], [-70, nose + 26], [-70, -22], [-14, -22], [-8, -3],
-      ];
-      group.add(extrude(profile, -10, 10, this.fingerMat));
-      // Finger holder block.
-      group.add(box(34, 60, 40, this.dark, 0, nose - 2, -90));
-      const arm = box(26, 26, 1, this.steel, 0, nose - 10, 0);
-      group.add(arm);
+      const def = real?.backStops[i] ?? null;
+      let model: THREE.Group | null = null;
+      let arm: THREE.Mesh;
       const carriage = new THREE.Group();
-      carriage.add(roundBox(110, 90, 130, 10, this.cover));
-      carriage.children[0].position.set(0, 45 + 14, 0);
-      carriage.add(box(112, 10, 132, this.accent, 0, 104, 0));
-      carriage.add(box(40, 200, 40, this.steel, 0, 120, 50)); // R axis column
+      if (def) {
+        // BySoft finger model (a, b, c) -> (x = c, y = b, z = -a); placed by its reference point.
+        model = this.partMeshes(def.model, this.fingerMat, 0, 0, 0);
+        // Colours by the model's shapes: stop nose orange, finger body steel, holder dark.
+        model.children.forEach((m, k) => {
+          const c = def.model.meshes[k]?.color ?? null;
+          const mesh = m as THREE.Mesh;
+          if (c === null) mesh.material = this.fingerMat; // stop segment
+          else if (c < 0x011000) mesh.material = this.dark; // finger arm
+          else if (c > 0x012000) mesh.material = this.accent; // marker
+          else mesh.material = this.steel; // finger blocks
+        });
+        const holder = new THREE.Group();
+        holder.add(model);
+        group.add(holder);
+        arm = box(1, 1, 1, this.steel, 0, 0, 0);
+        arm.visible = false;
+        group.add(arm);
+        carriage.add(box(140, 70, 120, this.steel, 0, 0, 0));
+      } else {
+        // Stepped stop finger: low nose in front, higher step behind.
+        const profile: [number, number][] = [
+          [0, -3], [0, nose], [-9, nose], [-9, nose + 16], [-22, nose + 16], [-30, nose + 26], [-70, nose + 26], [-70, -22], [-14, -22], [-8, -3],
+        ];
+        group.add(extrude(profile, -10, 10, this.fingerMat));
+        group.add(box(34, 60, 40, this.dark, 0, nose - 2, -90));
+        arm = box(26, 26, 1, this.steel, 0, nose - 10, 0);
+        group.add(arm);
+        carriage.add(roundBox(110, 90, 130, 10, this.cover));
+        carriage.children[0].position.set(0, 45 + 14, 0);
+        carriage.add(box(112, 10, 132, this.accent, 0, 104, 0));
+        carriage.add(box(40, 200, 40, this.steel, 0, 120, 50)); // R axis column
+      }
       const el = document.createElement("div");
       el.className = "machine-tag gauge";
       const label = new CSS2DObject(el);
       label.center.set(0.5, 1);
       group.add(label);
       this.gauge.add(group, carriage);
-      this.units.push({ group, arm, carriage, label, nose, labelOff: false });
+      this.units.push({ group, model, def, arm, carriage, label, nose, labelOff: false });
     }
   }
 
   /** Finger positions of a step (unused units parked at the side). */
   private gaugeOf(step: ProgramStep): GaugePos[] {
     const used = step.fingers.filter((f) => f.x !== null);
-    return this.units.map((_, i) => {
-      const f = used[i];
-      if (f) return { x: f.x!, r: f.r ?? 0, z: f.pos[0], on: true };
-      return { x: PARK_X, r: 0, z: i === 0 ? 150 : this.bedLen - 150 * (i), on: false };
+    return this.units.map((u, i) => {
+      // Finger n of the file drives back stop n of the machine.
+      const f = used.find((g) => g.index === i + 1) ?? (u.def ? undefined : used[i]);
+      if (f) return { x: f.x!, r: f.r ?? 0, z: f.pos[0], on: true, ref: f.refIndex ?? 0 };
+      return { x: PARK_X, r: 0, z: i === 0 ? 300 : this.bedLen - 300 * i, on: false, ref: 0 };
     });
   }
 
@@ -580,11 +761,37 @@ export class MachineScene {
       r: a[i].r + (p.r - a[i].r) * k,
       z: a[i].z + (p.z - a[i].z) * k,
       on: k < 0.5 ? a[i].on : p.on,
+      ref: k < 0.5 ? a[i].ref : p.ref,
     }));
     this.placeGauge(pos);
   }
 
   private placeGauge(pos: GaugePos[]): void {
+    if (this.units.some((u) => u.def)) {
+      // Real fingers: the reference point sits at (Z, R, -X); the bridge is behind the longest finger.
+      let back = 0;
+      let height = 0;
+      pos.forEach((p, i) => {
+        const u = this.units[i];
+        const ref = u.def?.refs[p.ref] ?? u.def?.refs[0] ?? { a: 0, b: 0, c: 0 };
+        u.group.position.set(p.z, p.r, -p.x);
+        u.model?.parent?.position.set(-ref.c, -ref.b, ref.a);
+        if (u.def) {
+          back = Math.max(back, p.x - ref.a + u.def.model.max[0]);
+          height = Math.max(height, p.r - ref.b + (u.def.model.min[1] + u.def.model.max[1]) / 2);
+        }
+        u.label.position.set(0, (u.def ? u.def.model.max[1] - ref.b : u.nose) + 30, -20);
+        u.label.visible = p.on && !u.labelOff;
+      });
+      this.crossbar.position.set(0, height, -back - 55);
+      pos.forEach((p, i) => {
+        const u = this.units[i];
+        const ref = u.def?.refs[p.ref] ?? { c: 0 };
+        const w = u.def ? u.def.model.max[2] - u.def.model.min[2] : 0;
+        u.carriage.position.set(p.z - ref.c + w / 2, height + 70, -back - 55);
+      });
+      return;
+    }
     const back = Math.max(...pos.map((p) => p.x)) + 150;
     this.crossbar.position.z = -back;
     pos.forEach((p, i) => {
@@ -635,6 +842,7 @@ export class MachineScene {
     }
     let top = 0;
     let bottom = 0;
+    let dieTop = 0;
     for (const s of list) {
       const on = s.id === this.activeStation;
       const mat = on ? this.steelActive : this.steel;
@@ -643,13 +851,24 @@ export class MachineScene {
       this.punches.add(...extrudeSide(tl.punch, s.upperSide, mat));
       let pt = tl.punchH;
       if (s.extensionSide) {
-        const h = Number(/-(\d+)$/.exec(s.extension ?? "")?.[1] ?? 60);
         const e = s.extensionSide;
-        this.punches.add(box(e.length, h, 26, this.steel, e.left + e.length / 2, pt + h / 2, 0));
-        pt += h;
+        const ext = s.extension ? this.exts.get(s.extension) : undefined;
+        if (ext) {
+          // Real punch holder / extension: its top at the ram, the punch hangs `mounting` below.
+          const prof = ext.contour.map(([x, y]) => [-x, y + pt + ext.mounting] as [number, number]);
+          this.punches.add(...extrudeSide(prof, e, this.steel));
+          pt += ext.mounting;
+        } else {
+          const h = Number(/-(\d+)$/.exec(s.extension ?? "")?.[1] ?? 60);
+          this.punches.add(box(e.length, h, 26, this.steel, e.left + e.length / 2, pt + h / 2, 0));
+          pt += h;
+        }
       }
       top = Math.max(top, pt);
       bottom = Math.max(bottom, tl.dieH);
+      // Height of the die above the table (to its seat; the tang goes into the table).
+      const shape = s.lower ? this.tools?.get(s.lower) : undefined;
+      dieTop = Math.max(dieTop, shape?.kind === "lower" ? shape.height : tl.dieH);
       if (on) {
         const fb = new THREE.Mesh(new THREE.BoxGeometry(s.length, 10, tl.width), mat);
         fb.position.set(s.left + s.length / 2, -Math.min(tl.dieH, 60) / 2, 0);
@@ -663,9 +882,13 @@ export class MachineScene {
     }
     this.punchTop = top || PUNCH_H;
     this.dieBottom = bottom || DIE_H;
-    // Die rail and table follow the die height of this setup.
-    this.dieRail.position.y = -this.dieBottom - 20;
-    this.table.position.y = -(this.dieBottom - DIE_H);
+    this.dieTop = dieTop || DIE_H;
+    // Table (and the machine standing on the floor) follow the die height of this setup.
+    if (this.machine) this.standing.position.y = -this.dieTop;
+    else {
+      this.dieRail.position.y = -this.dieBottom - 20;
+      this.table.position.y = -(this.dieBottom - DIE_H);
+    }
     this.ramInner.position.y = this.punchTop;
 
     // Back gauge labels and position.
@@ -679,7 +902,7 @@ export class MachineScene {
       const no = same ? "" : String(f.index);
       const rTxt = f.r !== null && Math.abs(f.r) > 0.05 ? ` · R${no} ${fmt(f.r)}` : "";
       u.label.element.textContent = `X${no} ${fmt(f.x!)}${rTxt}`;
-      u.label.position.set(0, u.nose + 40, -20);
+      if (!u.def) u.label.position.set(0, u.nose + 40, -20);
       const hit = new THREE.Mesh(new THREE.BoxGeometry(30, 50, 90), this.fingerMat);
       hit.position.set(f.pos[0], (f.r ?? 0) + 14, -f.x! - 40);
       hit.visible = false;

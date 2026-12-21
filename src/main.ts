@@ -6,6 +6,7 @@ import { flatOutline, ringArea } from "./core/geom.ts";
 import { parseBendpart, type Bend, type Part, type StationSide, type Vec2 } from "./core/model.ts";
 import { buildProgram, type Handling, type Program, type ProgramStep } from "./core/program.ts";
 import { parseToolBox, toolPath, type ToolLibrary, type ToolShape } from "./core/tools.ts";
+import { extensionPath, machinePath, parseExtensionBox, parseMachineBox, type ExtensionDef, type MachineDef } from "./core/machinelib.ts";
 import { setupPlanHtml, setupsOf } from "./ui/setupplan.ts";
 import { fmt, getLang, setLang, t, type Lang, type TKey } from "./i18n.ts";
 import * as platform from "./platform.ts";
@@ -774,32 +775,56 @@ async function loadTools(part: Part): Promise<void> {
     if (s.upperTool) wanted.set(s.upperTool, "upper");
     if (s.lowerTool) wanted.set(s.lowerTool, "lower");
   }
-  if (!wanted.size) return;
   const root = state.settings.bysoftSystem;
   if (platform.isDesktop && !root) return;
+  // Read-only access to the BySoft system folder (browser dev mode: samples/bysoft).
+  const read = async (rel: string): Promise<string | null> => {
+    try {
+      let bytes: Uint8Array;
+      if (platform.isDesktop) bytes = await platform.bysoftRead(root, rel);
+      else {
+        const res = await fetch(`/samples/bysoft/${rel.split("/").map(encodeURIComponent).join("/")}`);
+        if (!res.ok) return null;
+        bytes = new Uint8Array(await res.arrayBuffer());
+      }
+      return await platform.decodeBytes(bytes);
+    } catch {
+      return null; // not in the library: generic shape
+    }
+  };
   const lib: ToolLibrary = new Map();
   await Promise.all(
     [...wanted].map(async ([name, kind]) => {
-      try {
-        let bytes: Uint8Array;
-        if (platform.isDesktop) bytes = await platform.bysoftRead(root, toolPath(kind, name));
-        else {
-          const res = await fetch(`/samples/bysoft/${toolPath(kind, name)}`);
-          if (!res.ok) return;
-          bytes = new Uint8Array(await res.arrayBuffer());
-        }
-        const shape = parseToolBox(await platform.decodeBytes(bytes));
-        if (shape) lib.set(name, shape);
-      } catch {
-        // Not in the library: generic shape.
-      }
+      const xml = await read(toolPath(kind, name));
+      const shape = xml ? parseToolBox(xml) : null;
+      if (shape) lib.set(name, shape);
     }),
   );
-  if (state.part !== part || !lib.size) return;
-  state.tools = lib;
-  view3d.setToolLibrary(lib);
+  // Machine (frames, ram, table, back stops) and punch extensions.
+  let machine: MachineDef | null = null;
+  if (part.machine) {
+    machine = machineCache.get(part.machine) ?? null;
+    if (!machine && !machineCache.has(part.machine)) {
+      const xml = await read(machinePath(part.machine));
+      machine = xml ? parseMachineBox(xml) : null;
+      machineCache.set(part.machine, machine);
+    }
+  }
+  const exts = new Map<string, ExtensionDef>();
+  for (const s of part.stations) {
+    if (!s.extension || exts.has(s.extension)) continue;
+    const xml = await read(extensionPath(s.extension));
+    const ext = xml ? parseExtensionBox(xml) : null;
+    if (ext) exts.set(s.extension, ext);
+  }
+  if (state.part !== part) return;
+  if (lib.size) state.tools = lib;
+  view3d.setToolLibrary(lib.size ? lib : null);
+  view3d.setMachineLibrary(machine, exts);
   rebuildModel(false);
 }
+
+const machineCache = new Map<string, MachineDef | null>();
 
 /** Small cross-section drawing of a tool for the step card. */
 function toolSvg(shape: ToolShape | undefined): string {
@@ -870,6 +895,7 @@ async function loadFile(file: platform.LoadedFile): Promise<void> {
   view2d.setPart(part, state.outline);
   state.tools = null;
   view3d.setToolLibrary(null);
+  view3d.setMachineLibrary(null, null);
   rebuildModel(true);
   void loadTools(part);
   $("#emptyState").hidden = true;

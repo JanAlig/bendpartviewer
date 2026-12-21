@@ -9,6 +9,7 @@ import type { FoldModel, GroupKind } from "../core/fold.ts";
 import { APPROACH, PUNCH_LIFT, type Program, type ProgramStep } from "../core/program.ts";
 import { MACHINE_TO_VIEW, MachineScene, type ScreenInfo } from "./machine3d.ts";
 import type { ToolLibrary } from "../core/tools.ts";
+import type { ExtensionDef, MachineDef } from "../core/machinelib.ts";
 
 export interface View3DColors {
   top: string;
@@ -82,6 +83,8 @@ export class View3D {
   private machineProgram: Program | null = null;
   private machineStep: ProgramStep | null = null;
   private tools: ToolLibrary | null = null;
+  private machineDef: MachineDef | null = null;
+  private extensions: Map<string, ExtensionDef> | null = null;
 
   /** Text for the control pendant screen of a program step. */
   formatScreen: ((step: ProgramStep) => ScreenInfo) | null = null;
@@ -165,7 +168,10 @@ export class View3D {
     this.controls.dampingFactor = 0.12;
     this.controls.zoomToCursor = true;
     this.controls.screenSpacePanning = true;
-    this.controls.addEventListener("change", () => (this.needsRender = true));
+    this.controls.addEventListener("change", () => {
+      this.needsRender = true;
+      this.updateClipRange();
+    });
     this.controls.addEventListener("start", () => (this.tween = null));
 
     new ResizeObserver(() => this.resize()).observe(host);
@@ -283,11 +289,36 @@ export class View3D {
     this.machine!.setGaugeBlend(from, to, Math.min(1, Math.max(0, (k - 0.2) / 0.6)));
   }
 
+  /**
+   * Near / far planes follow the camera distance (zooming far out or close in
+   * must not cut the scene), and the machine section of the side view is
+   * dropped once the view turns away from the side.
+   */
+  private updateClipRange(): void {
+    const d = this.persp.position.distanceTo(this.controls.target);
+    const near = Math.max(d / 3000, 0.05);
+    const far = Math.max(d * 40, 80000);
+    if (Math.abs(this.persp.near - near) / near > 0.2 || this.persp.far < far * 0.5) {
+      this.persp.near = near;
+      this.persp.far = far;
+      this.persp.updateProjectionMatrix();
+    }
+    if (this.machine && this.sectionOn) {
+      const dir = this.camera.position.clone().sub(this.controls.target).normalize();
+      if (Math.abs(dir.x) < 0.75) {
+        this.machine.setSection(null);
+        this.sectionOn = false;
+      }
+    }
+  }
+
+  private sectionOn = false;
+
   private ensureMachine(program: Program, step: ProgramStep): { created: boolean } {
     let created = false;
     if (!this.machine || this.machineProgram !== program) {
       this.leaveMachine();
-      this.machine = new MachineScene(program, this.model!.thickness, this.tools);
+      this.machine = new MachineScene(program, this.model!.thickness, this.tools, this.machineDef, this.extensions);
       this.machineProgram = program;
       this.scene.add(this.machine.group);
       for (const tag of this.tags) tag.obj.visible = false;
@@ -330,6 +361,13 @@ export class View3D {
   /** Tool shapes from the BySoft library (used from the next program step shown). */
   setToolLibrary(tools: ToolLibrary | null): void {
     this.tools = tools;
+    this.machineProgram = null;
+  }
+
+  /** Machine model and punch extensions from the BySoft library (null: generic machine). */
+  setMachineLibrary(machine: MachineDef | null, extensions: Map<string, ExtensionDef> | null): void {
+    this.machineDef = machine;
+    this.extensions = extensions;
     this.machineProgram = null;
   }
 
@@ -434,7 +472,11 @@ export class View3D {
         this.root.updateMatrixWorld(true);
         const pb = new THREE.Box3().setFromObject(this.root, true);
         this.machine.setSection(pb.max.x + 40);
-      } else this.machine.setSection(null);
+        this.sectionOn = true;
+      } else {
+        this.machine.setSection(null);
+        this.sectionOn = false;
+      }
     }
     if (!this.machine && preset === "overview") preset = "iso";
     this.root.updateMatrixWorld(true);
@@ -458,8 +500,8 @@ export class View3D {
     const fit = Math.min(fov, 2 * Math.atan(Math.tan(fov / 2) * aspect));
     const dist = (radius / Math.sin(fit / 2)) * 1.02;
     const to = center.clone().add(DIRS[preset].clone().normalize().multiplyScalar(dist));
-    this.persp.near = Math.max(dist / 1000, 0.01);
-    this.persp.far = dist * 20;
+    this.persp.near = Math.max(dist / 3000, 0.05);
+    this.persp.far = Math.max(dist * 40, 80000);
     this.persp.updateProjectionMatrix();
     // Ortho: zoom so that the bounding sphere fits.
     const orthoH = (2 * radius * 1.04) / Math.min(1, aspect);

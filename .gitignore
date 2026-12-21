@@ -4,3 +4,7 @@ src-tauri/target/
 src-tauri/gen/
 *.log
 .DS_Store
+
+# BySoft machine models (local only, from the user's system folder)
+samples/bysoft/BendingMachines/
+samples/bysoft/UpperToolExtensions/

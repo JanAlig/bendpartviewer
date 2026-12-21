@@ -8,6 +8,8 @@ import { flatOutline } from "../src/core/geom.ts";
 import { autoDimension } from "../src/core/autodim.ts";
 import { buildProgram } from "../src/core/program.ts";
 import { parseToolBox } from "../src/core/tools.ts";
+import { parseMachineBox } from "../src/core/machinelib.ts";
+import { existsSync } from "node:fs";
 import { apply, compose } from "../src/core/geom.ts";
 
 const distSeg = (p: number[], a: number[], b: number[]) => {
@@ -128,6 +130,17 @@ for (const kind of ["UpperTools", "LowerTools"]) {
   }
 }
 console.log("tools: bysoft samples parsed");
+
+// BySoft machine models (local only, not in the repository).
+const machineDir = join(toolDir, "BendingMachines");
+if (existsSync(machineDir)) {
+  for (const f of readdirSync(machineDir).filter((x) => x.endsWith(".box"))) {
+    const m = parseMachineBox(gunzipSync(readFileSync(join(machineDir, f))).toString("utf8"));
+    check(!!m && !!m.beam?.meshes.length && !!m.left && !!m.right && !!m.lower, `${f}: machine parts`);
+    check(!!m && m.backStops.length >= 1 && m.backStops.every((b) => b.refs.length > 0 && b.model.meshes.length > 0), `${f}: back stops`);
+  }
+  console.log("machines: bysoft samples parsed");
+}
 
 console.log(failures ? `\n${failures} failure(s)` : "\nall checks passed");
 process.exit(failures ? 1 : 0);
