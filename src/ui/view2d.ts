@@ -2,6 +2,7 @@
 
 import type { MultiPolygon } from "polygon-clipping";
 import type { Bend, Part, Vec2 } from "../core/model.ts";
+import { autoDimension, type AutoDims, type GaugeDim, type LinearDim } from "../core/autodim.ts";
 import { fmt, t } from "../i18n.ts";
 
 export type MeasureMode = "none" | "point" | "line";
@@ -24,6 +25,7 @@ export interface View2DOptions {
 }
 
 const SNAP_PX = 12;
+const DIM_GAP = 24; // px between the part and the overall dimension lines
 
 export class View2D {
   readonly canvas: HTMLCanvasElement;
@@ -46,6 +48,9 @@ export class View2D {
   private mode: MeasureMode = "none";
   private pending: { a?: Vec2; b?: Vec2; segA?: Segment; segB?: Segment } = {};
   private dims: Dim[] = [];
+  private auto: AutoDims | null = null;
+  private autoChoices = new Map<string, number>();
+  private gaugeHits: { rect: Rect; ids: string[] }[] = [];
   private hoverPoint: Vec2 | null = null;
   private hoverSnap: Vec2 | null = null;
   private hoverSeg: Segment | null = null;
@@ -59,6 +64,7 @@ export class View2D {
   onStatus: (text: string) => void = () => {};
   onCursor: (p: Vec2 | null) => void = () => {};
   onModeChange: (mode: MeasureMode) => void = () => {};
+  onAutoChange: (on: boolean) => void = () => {};
 
   constructor(host: HTMLElement, opts: View2DOptions) {
     this.opts = opts;
@@ -76,6 +82,7 @@ export class View2D {
     this.part = part;
     this.outline = outline;
     this.dims = [];
+    this.setAuto(null);
     this.pending = {};
     this.segments = [];
     this.snapPoints = [];
@@ -142,9 +149,59 @@ export class View2D {
 
   clearDims(): void {
     this.dims = [];
+    this.setAuto(null);
     this.pending = {};
     this.updateStatus();
     this.draw();
+  }
+
+  /** Toggle the automatic dimensioning proposal. */
+  toggleAuto(): void {
+    this.autoChoices.clear();
+    this.setAuto(this.auto ? null : this.computeAuto());
+  }
+
+  /** Switch the selected (or hovered) bend to its next stop-edge candidate. */
+  nextReference(): void {
+    const id = this.highlightBend ?? this.hoverBend;
+    if (!this.auto) {
+      this.toggleAuto();
+      return;
+    }
+    const g = id ? this.auto.gauges.find((x) => x.bendIds.includes(id)) : null;
+    if (!id || !g) {
+      this.onStatus(t("autoPickBend"));
+      return;
+    }
+    this.autoChoices.set(id, g.choice + 1);
+    this.setAuto(this.computeAuto(), id);
+  }
+
+  hasAuto(): boolean {
+    return this.auto !== null;
+  }
+
+  private computeAuto(): AutoDims | null {
+    if (!this.part) return null;
+    return autoDimension(this.outline, this.part.bends, this.autoChoices);
+  }
+
+  private setAuto(auto: AutoDims | null, changed?: string): void {
+    const was = this.auto !== null;
+    this.auto = auto;
+    if (auto) {
+      const parts = [t("autoStatus", { n: auto.gauges.length + auto.ends.length + auto.overall.length })];
+      if (changed) {
+        const g = auto.gauges.find((x) => x.bendIds.includes(changed));
+        if (g) parts.push(t("autoStop", { i: g.choice + 1, n: g.candidates.length, v: fmt(g.stop.distance) }));
+      }
+      if (auto.unresolved.length) parts.push(t("autoUnresolved", { n: auto.unresolved.length }));
+      this.onStatus(parts.join(" · "));
+    } else if (was) this.updateStatus();
+    if (was !== (auto !== null)) {
+      this.onAutoChange(auto !== null);
+      this.fit();
+    } else this.draw();
   }
 
   rotate(): void {
@@ -156,20 +213,58 @@ export class View2D {
     const w = this.canvas.clientWidth || 1;
     const h = this.canvas.clientHeight || 1;
     const { minX, minY, maxX, maxY } = this.bounds;
-    const corners: Vec2[] = [[minX, minY], [maxX, minY], [maxX, maxY], [minX, maxY]].map((p) => this.rotPt(p as Vec2));
-    const xs = corners.map((p) => p[0]);
-    const ys = corners.map((p) => p[1]);
-    const bw = Math.max(...xs) - Math.min(...xs) || 1;
-    const bh = Math.max(...ys) - Math.min(...ys) || 1;
-    const margin = 56;
-    this.scale = Math.max(1e-3, Math.min((w - margin * 2) / bw, (h - margin * 2) / bh));
-    const cx = (Math.max(...xs) + Math.min(...xs)) / 2;
-    const cy = (Math.max(...ys) + Math.min(...ys)) / 2;
-    this.ox = w / 2 - cx * this.scale;
-    this.oy = h / 2 + cy * this.scale;
+    // Fit targets: rotated world point + fixed pixel offset (dimension lines).
+    const targets: { r: Vec2; px: Vec2 }[] = [[minX, minY], [maxX, minY], [maxX, maxY], [minX, maxY]].map((p) => ({
+      r: this.rotPt(p as Vec2),
+      px: [0, 0],
+    }));
+    if (this.auto) {
+      for (const d of [...this.auto.ends, ...this.auto.overall]) {
+        const reach = this.autoReach(d);
+        const sd = this.rotPt(d.side);
+        const px: Vec2 = [sd[0] * reach, -sd[1] * reach];
+        for (const p of [d.p1, d.p2]) {
+          const k = d.sideBase - (p[0] * d.side[0] + p[1] * d.side[1]);
+          targets.push({ r: this.rotPt([p[0] + d.side[0] * k, p[1] + d.side[1] * k]), px });
+        }
+      }
+    }
+    const margin = this.auto ? 28 : 56;
+    const top = margin + (this.auto ? 52 : 0); // floating toolbar
+    const span = (s: number) => {
+      const xs = targets.map((tg) => tg.r[0] * s + tg.px[0]);
+      const ys = targets.map((tg) => -tg.r[1] * s + tg.px[1]);
+      return { x0: Math.min(...xs), x1: Math.max(...xs), y0: Math.min(...ys), y1: Math.max(...ys) };
+    };
+    const fits = (s: number) => {
+      const e = span(s);
+      return e.x1 - e.x0 <= w - 2 * margin && e.y1 - e.y0 <= h - margin - top;
+    };
+    // Largest scale that fits (the extents grow monotonically with the scale).
+    let lo = 1e-4;
+    let hi = 1e4;
+    if (!fits(lo)) hi = lo;
+    for (let i = 0; i < 60 && hi / lo > 1.0005; i++) {
+      const mid = Math.sqrt(lo * hi);
+      if (fits(mid)) lo = mid;
+      else hi = mid;
+    }
+    this.scale = lo;
+    const e = span(lo);
+    this.ox = (w - (e.x1 - e.x0)) / 2 - e.x0;
+    this.oy = top + (h - margin - top - (e.y1 - e.y0)) / 2 - e.y0;
     this.layoutW = w;
     this.layoutH = h;
     this.draw();
+  }
+
+  /** How far (px) beyond the part an overall dimension reaches, including its text. */
+  private autoReach(d: LinearDim): number {
+    return this.dimOffset(d) + (this.opts.textSize + 9) / 2 + 2;
+  }
+
+  private dimOffset(d: LinearDim): number {
+    return DIM_GAP + d.level * (this.opts.textSize + 14);
   }
 
   resize(): void {
@@ -317,7 +412,11 @@ export class View2D {
         this.hoverSeg = null;
       }
       const bend = this.part ? this.nearestSegment(x, y, this.bendSegs, 8) : null;
-      const id = bend?.bendId ?? null;
+      let id = bend?.bendId ?? null;
+      if (!id && this.mode === "none") {
+        const hit = this.gaugeHits.find((g) => x >= g.rect.x && x <= g.rect.x + g.rect.w && y >= g.rect.y && y <= g.rect.y + g.rect.h);
+        if (hit) id = hit.ids[0];
+      }
       if (id !== this.hoverBend) this.hoverBend = id;
       this.onBendHover(this.mode === "none" ? id : null, e.clientX, e.clientY);
       c.style.cursor = this.mode !== "none" ? "crosshair" : id ? "pointer" : "default";
@@ -448,8 +547,8 @@ export class View2D {
     }
 
     // Labels: try positions along the bend line until they do not overlap.
+    const placed: Rect[] = [];
     if (this.opts.showLabels) {
-      const placed: Rect[] = [];
       const order = [...this.part.bends].sort((a, b) => (a.id === hl ? -1 : b.id === hl ? 1 : 0));
       const candidates = [0.5, 0.36, 0.64, 0.22, 0.78, 0.43, 0.57, 0.29, 0.71, 0.12, 0.88];
       for (const bend of order) {
@@ -486,6 +585,8 @@ export class View2D {
     }
 
     // Dimensions.
+    this.gaugeHits = [];
+    if (this.auto) this.drawAuto(this.auto, v("--dim"), v("--accent"), hl, placed);
     for (const d of this.dims) this.drawDim(d, v("--dim"));
     this.drawPending(v("--dim"), v("--accent"));
   }
@@ -572,6 +673,199 @@ export class View2D {
     }
   }
 
+  private drawAuto(auto: AutoDims, color: string, accent: string, hl: string | null, placed: Rect[]): void {
+    for (const d of [...auto.ends, ...auto.overall]) this.drawLinear(d, hl !== null && d.bendIds.includes(hl) ? accent : color);
+    const lines: { a: Vec2; b: Vec2 }[] = [];
+    // Highlighted bend last, so that it is drawn on top.
+    const order = [...auto.gauges].sort((x, y) => Number(hl !== null && x.bendIds.includes(hl)) - Number(hl !== null && y.bendIds.includes(hl)));
+    for (const g of order) {
+      const active = hl !== null && g.bendIds.includes(hl);
+      this.drawGauge(g, active ? accent : color, active, placed, lines, accent);
+    }
+  }
+
+  /** One back-gauge dimension: stop edge -> bend line, perpendicular to the bend. */
+  private drawGauge(g: GaugeDim, color: string, active: boolean, placed: Rect[], lines: { a: Vec2; b: Vec2 }[], accent: string): void {
+    const ctx = this.ctx;
+    const { d } = g;
+    const { n, distance } = g.stop;
+    const base = g.line.a;
+    const tOf = (p: Vec2) => (p[0] - base[0]) * d[0] + (p[1] - base[1]) * d[1];
+    const bLo = Math.min(0, tOf(g.line.b));
+    const bHi = Math.max(0, tOf(g.line.b));
+    const sLo = Math.min(tOf(g.stop.edge.a), tOf(g.stop.edge.b));
+    const sHi = Math.max(tOf(g.stop.edge.a), tOf(g.stop.edge.b));
+    let lo = Math.max(bLo, sLo);
+    let hi = Math.min(bHi, sHi);
+    if (hi - lo < 1e-6) {
+      lo = sLo;
+      hi = sHi;
+    }
+    const at = (tt: number): [Vec2, Vec2] => {
+      const pb: Vec2 = [base[0] + d[0] * tt, base[1] + d[1] * tt];
+      return [pb, [pb[0] + n[0] * distance, pb[1] + n[1] * distance]];
+    };
+    const text = fmt(distance);
+    ctx.save();
+    ctx.font = `700 ${this.opts.textSize + 1}px Inter, "Segoe UI", system-ui, sans-serif`;
+    const tw = ctx.measureText(text).width + 12;
+    ctx.restore();
+    const th = this.opts.textSize + 9;
+
+    // Pick a lateral position where neither the text nor the line collides.
+    let best: { tt: number; rect: Rect; a: Vec2; b: Vec2; mx: number; my: number } | null = null;
+    for (const f of [0.5, 0.3, 0.7, 0.15, 0.85, 0.4, 0.6, 0.22, 0.78, 0.07, 0.93]) {
+      const tt = lo + (hi - lo) * f;
+      const [pb, ps] = at(tt);
+      const a = this.toScreen(pb);
+      const b = this.toScreen(ps);
+      let mx = (a[0] + b[0]) / 2;
+      let my = (a[1] + b[1]) / 2;
+      const sl = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      if (sl < tw + 24) {
+        // Too short for the text: put it beside the bend line, outside the dimension.
+        const ux = (a[0] - b[0]) / (sl || 1);
+        const uy = (a[1] - b[1]) / (sl || 1);
+        const reach = sl / 2 + 6 + Math.abs(ux) * tw / 2 + Math.abs(uy) * th / 2;
+        mx += ux * reach;
+        my += uy * reach;
+      }
+      const rect = { x: mx - tw / 2 - 2, y: my - th / 2 - 2, w: tw + 4, h: th + 4 };
+      const cand = { tt, rect, a, b, mx, my };
+      best ??= cand;
+      if (placed.some((p) => overlaps(p, rect))) continue;
+      if (lines.some((l) => segmentsClose(l.a, l.b, a, b, 7))) continue;
+      best = cand;
+      break;
+    }
+    if (!best) return;
+    placed.push(best.rect);
+    lines.push({ a: best.a, b: best.b });
+    this.gaugeHits.push({ rect: best.rect, ids: g.bendIds });
+
+    const sa = best.a;
+    const sb = best.b;
+    ctx.save();
+    if (active) {
+      // Stop edge: thick line with gauge hatching behind it.
+      const e1 = this.toScreen(g.stop.edge.a);
+      const e2 = this.toScreen(g.stop.edge.b);
+      const el = Math.hypot(e2[0] - e1[0], e2[1] - e1[1]) || 1;
+      const ux = (e2[0] - e1[0]) / el;
+      const uy = (e2[1] - e1[1]) / el;
+      const nn = this.toScreen([g.stop.edge.a[0] + n[0], g.stop.edge.a[1] + n[1]]);
+      let nx = nn[0] - e1[0];
+      let ny = nn[1] - e1[1];
+      const nl = Math.hypot(nx, ny) || 1;
+      nx /= nl;
+      ny /= nl;
+      ctx.strokeStyle = accent;
+      ctx.lineCap = "round";
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.moveTo(e1[0], e1[1]);
+      ctx.lineTo(e2[0], e2[1]);
+      ctx.stroke();
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      for (let k = 5; k < el - 2; k += 8) {
+        const x = e1[0] + ux * k;
+        const y = e1[1] + uy * k;
+        ctx.moveTo(x + nx * 3, y + ny * 3);
+        ctx.lineTo(x + nx * 10 - ux * 5, y + ny * 10 - uy * 5);
+      }
+      ctx.stroke();
+    }
+    // Bend line extended to the dimension if the stop lies beside it.
+    const [pb] = at(best.tt);
+    if (best.tt < bLo - 1e-6 || best.tt > bHi + 1e-6) {
+      const near = this.toScreen(at(best.tt < bLo ? bLo : bHi)[0]);
+      ctx.strokeStyle = color;
+      ctx.globalAlpha = 0.5;
+      ctx.lineWidth = 1;
+      ctx.setLineDash([3, 3]);
+      ctx.beginPath();
+      ctx.moveTo(near[0], near[1]);
+      ctx.lineTo(this.toScreen(pb)[0], this.toScreen(pb)[1]);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.globalAlpha = 1;
+    }
+    ctx.strokeStyle = color;
+    ctx.fillStyle = color;
+    ctx.lineWidth = active ? 1.6 : 1.2;
+    ctx.beginPath();
+    ctx.moveTo(sa[0], sa[1]);
+    ctx.lineTo(sb[0], sb[1]);
+    ctx.stroke();
+    if (Math.hypot(sb[0] - sa[0], sb[1] - sa[1]) > 16) {
+      arrow(ctx, sb, sa);
+      arrow(ctx, sa, sb);
+    }
+    ctx.restore();
+    if (Math.hypot(sb[0] - sa[0], sb[1] - sa[1]) < tw + 24) {
+      // Short dimension: extend the line to the text beside it.
+      ctx.save();
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(sa[0], sa[1]);
+      ctx.lineTo(best.mx, best.my);
+      ctx.stroke();
+      ctx.restore();
+    }
+    this.dimText(best.mx, best.my, text, color, !!g.stop.viaBend);
+  }
+
+  /** Projects a world point onto the dimension line `px` pixels outside the part. */
+  private dimLine(d: LinearDim, px: number): (p: Vec2) => Vec2 {
+    const lineAt = d.sideBase + px / this.scale;
+    return (p) => {
+      const k = lineAt - (p[0] * d.side[0] + p[1] * d.side[1]);
+      return [p[0] + d.side[0] * k, p[1] + d.side[1] * k];
+    };
+  }
+
+  private drawLinear(d: LinearDim, color: string): void {
+    const ctx = this.ctx;
+    const proj = this.dimLine(d, this.dimOffset(d));
+    const q1 = proj(d.p1);
+    const q2 = proj(d.p2);
+    const s1 = this.toScreen(d.p1);
+    const s2 = this.toScreen(d.p2);
+    const t1 = this.toScreen(q1);
+    const t2 = this.toScreen(q2);
+    // Extension lines stop a little short of the part and run a bit past the dimension line.
+    const ext = (from: Vec2, to: Vec2) => {
+      const dx = to[0] - from[0];
+      const dy = to[1] - from[1];
+      const l = Math.hypot(dx, dy) || 1;
+      ctx.moveTo(from[0] + (dx / l) * 4, from[1] + (dy / l) * 4);
+      ctx.lineTo(to[0] + (dx / l) * 5, to[1] + (dy / l) * 5);
+    };
+    ctx.save();
+    ctx.strokeStyle = color;
+    ctx.fillStyle = color;
+    ctx.lineWidth = 1;
+    ctx.globalAlpha = 0.55;
+    ctx.beginPath();
+    ext(s1, t1);
+    ext(s2, t2);
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.moveTo(t1[0], t1[1]);
+    ctx.lineTo(t2[0], t2[1]);
+    ctx.stroke();
+    if (Math.hypot(t2[0] - t1[0], t2[1] - t1[1]) > 18) {
+      arrow(ctx, t2, t1);
+      arrow(ctx, t1, t2);
+    }
+    ctx.restore();
+    this.dimText((t1[0] + t2[0]) / 2, (t1[1] + t2[1]) / 2, fmt(d.value), color, d.kind === "overall");
+  }
+
   private drawAligned(a: Vec2, b: Vec2, offset: number, color: string, text: string): void {
     const ctx = this.ctx;
     const dir: Vec2 = [b[0] - a[0], b[1] - a[1]];
@@ -611,17 +905,27 @@ export class View2D {
     this.dimText((sa2[0] + sb2[0]) / 2, (sa2[1] + sb2[1]) / 2, text, color);
   }
 
-  private dimText(x: number, y: number, text: string, color: string): void {
+  private dimText(x: number, y: number, text: string, color: string, outlined = false): void {
     const ctx = this.ctx;
     const size = this.opts.textSize + 1;
     ctx.save();
     ctx.font = `700 ${size}px Inter, "Segoe UI", system-ui, sans-serif`;
     const w = ctx.measureText(text).width + 12;
     const h = size + 8;
-    ctx.fillStyle = color;
     roundRect(ctx, x - w / 2, y - h / 2, w, h, h / 2);
-    ctx.fill();
-    ctx.fillStyle = "#0b0d12";
+    if (outlined) {
+      // Overall dimensions: outlined pill so that they read as reference sizes.
+      ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue("--label-bg").trim();
+      ctx.fill();
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+      ctx.fillStyle = color;
+    } else {
+      ctx.fillStyle = color;
+      ctx.fill();
+      ctx.fillStyle = "#0b0d12";
+    }
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     ctx.fillText(text, x, y + 0.5);
@@ -687,6 +991,25 @@ interface Rect {
   y: number;
   w: number;
   h: number;
+}
+
+/** Two screen segments run (nearly) on top of each other. */
+function segmentsClose(a1: Vec2, a2: Vec2, b1: Vec2, b2: Vec2, px: number): boolean {
+  const dx = a2[0] - a1[0];
+  const dy = a2[1] - a1[1];
+  const l = Math.hypot(dx, dy) || 1;
+  const ux = dx / l;
+  const uy = dy / l;
+  const ex = b2[0] - b1[0];
+  const ey = b2[1] - b1[1];
+  const el = Math.hypot(ex, ey) || 1;
+  if (Math.abs(ux * ey - uy * ex) / el > 0.05) return false;
+  const off = (p: Vec2) => Math.abs((p[0] - a1[0]) * -uy + (p[1] - a1[1]) * ux);
+  if (off(b1) > px) return false;
+  const along = (p: Vec2) => (p[0] - a1[0]) * ux + (p[1] - a1[1]) * uy;
+  const p1 = along(b1);
+  const p2 = along(b2);
+  return Math.max(p1, p2) > 2 && Math.min(p1, p2) < l - 2;
 }
 
 const overlaps = (a: Rect, b: Rect) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;

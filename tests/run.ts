@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { parseBendpart } from "../src/core/model.ts";
 import { buildFoldModel, bounds3 } from "../src/core/fold.ts";
 import { flatOutline } from "../src/core/geom.ts";
+import { autoDimension } from "../src/core/autodim.ts";
 
 const dir = join(import.meta.dirname, "..", "samples");
 let failures = 0;
@@ -40,6 +41,18 @@ for (const file of readdirSync(dir).filter((f) => f.endsWith(".bendpart")).sort(
   for (const l of model.links) {
     const k = l.neutral / part.thickness;
     if (!l.bend.hemming && l.theta > 0) check(k > 0.05 && k < 0.7, `bend ${l.bend.id} neutral k=${k.toFixed(3)}`);
+  }
+  // Auto dimensioning: every bend gets a stop or end coordinates, nothing duplicated.
+  const auto = autoDimension(outline, part.bends)!;
+  check(!!auto, "auto dimensioning");
+  const covered = new Set([...auto.gauges, ...auto.ends].flatMap((g) => g.bendIds));
+  check(auto.unresolved.length === 0 && part.bends.every((bd) => covered.has(bd.id)), "every bend dimensioned");
+  for (const g of auto.gauges) check(g.stop.distance > 0 && g.stop.length >= 5, `stop for ${g.bendIds} usable`);
+  const count = auto.gauges.length + auto.ends.length + auto.overall.length;
+  check(count <= 2 * part.bends.length + 2, `not too many dimensions (${count})`);
+  console.log(`   auto: ${auto.gauges.length} stop + ${auto.ends.length} end + ${auto.overall.length} overall dims`);
+  if (file === "test_5050x5.bendpart") {
+    check(Math.abs(auto.gauges[0].stop.distance - 45.15) < 0.01, "5050: bend 45.15 from the stop");
   }
   if (file === "test_5050x5.bendpart") {
     const d = b.max.map((v, i) => v - b.min[i]).sort((x, y) => x - y);

@@ -94,6 +94,8 @@ function shell(): string {
           <span class="sep"></span>
           <button class="tool" data-action="measurePoint" ${tt("measurePoint")}>${icon("points")}</button>
           <button class="tool" data-action="measureLine" ${tt("measureLine")}>${icon("lines")}</button>
+          <button class="tool" data-action="autoDim" ${tt("autoDim")}>${icon("autodim")}</button>
+          <button class="tool" data-action="nextRef" ${tt("nextRef")}>${icon("refnext")}</button>
           <button class="tool" data-action="clearDims" ${tt("clearDims")}>${icon("trash")}</button>
           <span class="sep"></span>
           <button class="tool" data-action="labels" ${tt("labels")}>${icon("tag")}</button>
@@ -117,6 +119,8 @@ function shell(): string {
           <span class="sep"></span>
           <button class="tool" data-action="edges" ${tt("edges")}>${icon("edges")}</button>
           <button class="tool" data-action="xray" ${tt("xray")}>${icon("xray")}</button>
+          <button class="tool" data-action="tags" ${tt("bendTags")}>${icon("seq")}</button>
+          <button class="tool" data-action="ortho" ${tt("ortho")}>${icon("ortho")}</button>
           <span class="sep"></span>
           <button class="tool" data-action="shot3d" ${tt("screenshot")}>${icon("camera")}</button>
         </div>
@@ -251,7 +255,7 @@ function renderLegends(): void {
   $("#legend3d").innerHTML = `
     <span><span class="sw" style="background:${s.topColor}"></span>${t("topColor")}</span>
     <span><span class="sw" style="background:${s.bottomColor}"></span>${t("bottomColor")}</span>
-    <span><span class="sw" style="background:${s.radiusColor}"></span>${t("radiusColor")}</span>`;
+    ${s.highlightRadii ? `<span><span class="sw" style="background:${s.radiusColor}"></span>${t("radiusColor")}</span>` : ""}`;
 }
 
 function showTooltip(id: string | null, x: number, y: number): void {
@@ -530,8 +534,12 @@ function applySettings(): void {
   view2d.opts.showTools = s.showTools;
   view2d.opts.textSize = s.textSize;
   view2d.draw();
-  view3d.setColors({ top: s.topColor, bottom: s.bottomColor, side: s.sideColor, radius: s.radiusColor });
+  view3d.setColors({ top: s.topColor, bottom: s.bottomColor, side: s.sideColor, radius: s.radiusColor }, s.highlightRadii);
   view3d.setEdges(s.showEdges);
+  view3d.setTags(s.showBendTags);
+  view3d.setProjection(s.projection);
+  $('[data-action="tags"]').classList.toggle("active", s.showBendTags);
+  $('[data-action="ortho"]').classList.toggle("active", s.projection === "ortho");
   view3d.refreshTheme();
   $("#pane3d").style.background = s.background3d || "";
   setViewMode(s.viewMode, false);
@@ -565,10 +573,11 @@ function openSettings(): void {
       ${platform.isDesktop ? `<div class="field"><span>${t("defaultFolder")}</span><div class="row"><input type="text" readonly value="${esc(s.defaultFolder)}" id="defFolder"/><button class="btn" data-pick-folder>${t("choose")}</button></div></div>` : ""}
       ${sw("showTools", "showTools")}
       ${sw("invertBends", "invertBends")}
+      ${sw("highlightRadii", "highlightRadii")}
       <div class="dlg-section">${t("colors")}</div>
       ${color("topColor", "topColor")}
       ${color("bottomColor", "bottomColor")}
-      ${color("radiusColor", "radiusColor")}
+      ${s.highlightRadii ? color("radiusColor", "radiusColor") : ""}
       ${color("sideColor", "sideColor")}
       ${color("background3d", "background")}
       <div class="dlg-section">${t("shortcuts")}</div>
@@ -578,6 +587,7 @@ function openSettings(): void {
         <span><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd></span><span>${t("view2d")} / ${t("viewSplit")} / ${t("view3d")}</span>
         <span><kbd>F</kbd> <kbd>R</kbd></span><span>${t("fit")} · ${t("rotate")}</span>
         <span><kbd>M</kbd> <kbd>L</kbd> <kbd>Esc</kbd></span><span>${t("measurePoint")} · ${t("measureLine")}</span>
+        <span><kbd>A</kbd> <kbd>Shift</kbd>+<kbd>A</kbd></span><span>${t("autoDim")} · ${t("nextRef")}</span>
         <span><kbd>Space</kbd></span><span>${t("play")}</span>
         <span><kbd>Ctrl</kbd> <kbd>B</kbd></span><span>${t("files")}</span>
       </div>
@@ -627,6 +637,7 @@ function openSettings(): void {
     saveSettings();
     applySettings();
     if (key === "invertBends") rebuildModel(false);
+    if (key === "highlightRadii") openSettings();
   };
   if (!dlg.open) dlg.showModal();
 }
@@ -742,6 +753,8 @@ function bindEvents(): void {
         case "measurePoint": return view2d.setMode("point");
         case "measureLine": return view2d.setMode("line");
         case "clearDims": return view2d.clearDims();
+        case "autoDim": return view2d.toggleAuto();
+        case "nextRef": return view2d.nextReference();
         case "labels":
           state.settings.showLabels = !state.settings.showLabels;
           saveSettings();
@@ -768,6 +781,14 @@ function bindEvents(): void {
           actionEl.classList.toggle("active", on);
           return view3d.setXray(on);
         }
+        case "tags":
+          state.settings.showBendTags = !state.settings.showBendTags;
+          saveSettings();
+          return applySettings();
+        case "ortho":
+          state.settings.projection = state.settings.projection === "ortho" ? "persp" : "ortho";
+          saveSettings();
+          return applySettings();
         case "play": return togglePlay();
         case "shot2d": return exportImage("2d");
         case "shot3d": return exportImage("3d");
@@ -870,6 +891,8 @@ function bindEvents(): void {
     } else if (key === "r") view2d.rotate();
     else if (key === "m") view2d.setMode("point");
     else if (key === "l") view2d.setMode("line");
+    else if (key === "a" && e.shiftKey) view2d.nextReference();
+    else if (key === "a") view2d.toggleAuto();
     else if (key === "escape") {
       view2d.cancel();
       if (state.selectedBend) selectBend(state.selectedBend);
@@ -932,6 +955,7 @@ async function main(): Promise<void> {
     $('[data-action="measurePoint"]').classList.toggle("active", mode === "point");
     $('[data-action="measureLine"]').classList.toggle("active", mode === "line");
   };
+  view2d.onAutoChange = (on) => $('[data-action="autoDim"]').classList.toggle("active", on);
   view2d.onBendHover = (id, x, y) => {
     showTooltip(id, x, y);
     view3d.setHighlight(id ?? state.selectedBend);
@@ -939,6 +963,10 @@ async function main(): Promise<void> {
   view2d.onBendClick = (id) => {
     selectBend(id);
     setTab("bends");
+  };
+  view3d.formatTag = (id) => {
+    const b = state.part?.bends.find((x) => x.id === id);
+    return { text: String(b?.sequence ?? id), dir: b?.angle ?? 0 };
   };
   view3d.onBendHover = (id, x, y) => {
     showTooltip(id, x, y);

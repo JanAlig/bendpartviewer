@@ -23,7 +23,12 @@ BPV 4 is a complete rewrite with [Tauri](https://tauri.app) (Rust) and a web UI 
   - **Bends**: bend table in bend sequence – angle, radius, length, non-default tools, hems
   - **Info**: material, thickness, flat and folded size, area, approx. weight, tools, machine
 - Hover a bend in 2D, 3D or the table: it lights up everywhere, with a tooltip
+- **Automatic dimensioning** (`A`): every bend is dimensioned from the edge it is gauged against at the
+  press brake – a straight outer edge parallel to the bend that a back-gauge finger can reach, or the
+  flange of a bend done earlier in the sequence. One dimension per bend plus the overall size;
+  oblique bends get the coordinates of their ends. Select a bend and press `Shift+A` to switch its stop.
 - 2D measuring with snapping (corners, midpoints, edges): point-to-point and edge-to-edge (distance or angle)
+- 3D: bend sequence tags, orthographic view, soft shadow; bend zones in sheet colour (optional highlight)
 - Bend labels placed so they don't overlap
 - Export: flat pattern as **DXF**, 2D/3D view as **PNG**
 - Drag & drop of files and folders, file association for `.bendpart` (double-click opens BPV)
@@ -52,6 +57,7 @@ Windows needs the WebView2 runtime (part of Windows 10/11; the installer fetches
 | `F` | Fit both views |
 | `R` | Rotate 2D view by 90° |
 | `M` / `L` | Point-to-point / edge-to-edge measure |
+| `A` / `Shift+A` | Auto-dimension / switch the stop of the selected bend |
 | `Esc` / `Del` | Cancel / clear dimensions |
 | `Space` | Play fold animation |
 | `Ctrl+B` | Show / hide sidebar |
@@ -79,7 +85,7 @@ GitHub Actions builds Windows and Linux on every push. A tag `v*` creates a draf
 ### Project layout
 
 ```
-src/core/      file format, geometry, 3D folding, DXF export (no UI, unit tested)
+src/core/      file format, geometry, 3D folding, auto-dimensioning, DXF export (no UI, tested)
 src/ui/        2D canvas view, 3D three.js view, icons
 src/main.ts    application shell, sidebar, settings, shortcuts
 src-tauri/     Rust: file access, gzip, settings, dialogs, installer config
@@ -96,6 +102,10 @@ the inner `BendRadius`, so flanges come out at their outer dimensions (e.g. `tes
 Cut-outs reaching into a bend zone are kept. Positive bend angles fold towards the top side
 (confirmed with the `SheetHandling` of all samples); if a part looks inverted, use
 *Settings → Invert bend direction*.
+
+`npm test` checks the fold against independent criteria for every sample: angle between plate
+normals = bend angle, no gap at the seams, 0 % fold = flat pattern, and the short flange lengths
+against Bysoft's own `AmsBack/FrontFlangeLength`.
 
 ---
 
@@ -115,7 +125,12 @@ BPV 4 ist komplett neu gebaut mit [Tauri](https://tauri.app) (Rust) und einer We
   - **Biegungen**: Biegetabelle in Biegefolge – Winkel, Radius, Länge, abweichende Werkzeuge, Umschläge
   - **Info**: Material, Dicke, Abwicklungs- und Fertigmass, Fläche, ca. Gewicht, Werkzeuge, Maschine
 - Biegung in 2D, 3D oder Tabelle anfahren: sie leuchtet überall auf, mit Tooltip
+- **Automatische Bemassung** (`A`): jede Biegung wird ab der Kante bemasst, an der sie an der Abkantpresse
+  angelegt wird – eine gerade Aussenkante parallel zur Biegung, die der Hinteranschlag erreicht, oder der
+  Schenkel einer in der Biegefolge früheren Biegung. Ein Mass pro Biegung plus Gesamtmasse; schräge
+  Biegungen werden über ihre Endpunkte bemasst. Biegung wählen und `Shift+A` wechselt den Anschlag.
 - 2D-Messen mit Fang (Ecken, Mitten, Kanten): Punkt-zu-Punkt und Kante-zu-Kante (Abstand oder Winkel)
+- 3D: Biegefolge-Marken, orthografische Ansicht, weicher Schatten; Biegezonen in Blechfarbe (optional hervorhebbar)
 - Biegewinkel-Labels überlappen sich nicht mehr
 - Export: Abwicklung als **DXF**, 2D/3D-Ansicht als **PNG**
 - Dateien und Ordner per Drag & Drop, Dateizuordnung für `.bendpart` (Doppelklick öffnet BPV)
@@ -144,6 +159,7 @@ Windows braucht die WebView2-Runtime (in Windows 10/11 enthalten; der Installer 
 | `F` | Beide Ansichten einpassen |
 | `R` | 2D-Ansicht um 90° drehen |
 | `M` / `L` | Punkt-zu-Punkt / Kante-zu-Kante messen |
+| `A` / `Shift+A` | Automatisch bemassen / Anschlag der gewählten Biegung wechseln |
 | `Esc` / `Entf` | Abbrechen / Masse löschen |
 | `Leertaste` | Faltanimation abspielen |
 | `Ctrl+B` | Seitenleiste ein/aus |

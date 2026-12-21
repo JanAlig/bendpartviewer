@@ -3,6 +3,7 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
+import { CSS2DObject, CSS2DRenderer } from "three/addons/renderers/CSS2DRenderer.js";
 import { mergeVertices } from "three/addons/utils/BufferGeometryUtils.js";
 import type { FoldModel, GroupKind } from "../core/fold.ts";
 
@@ -14,6 +15,7 @@ export interface View3DColors {
 }
 
 export type ViewPreset = "iso" | "front" | "top" | "right";
+export type Projection = "persp" | "ortho";
 
 interface GroupMesh {
   kind: GroupKind;
@@ -22,25 +24,52 @@ interface GroupMesh {
   geometry: THREE.BufferGeometry;
 }
 
+interface Tag {
+  bendId: string;
+  mapIdx: number;
+  x: number;
+  y: number;
+  z: number;
+  obj: CSS2DObject;
+}
+
+const DIRS: Record<ViewPreset, THREE.Vector3> = {
+  iso: new THREE.Vector3(0.62, -1, 0.72),
+  front: new THREE.Vector3(0, -1, 0.0001),
+  top: new THREE.Vector3(0, -0.004, 1),
+  right: new THREE.Vector3(1, 0, 0.0001),
+};
+
 export class View3D {
   readonly renderer: THREE.WebGLRenderer;
+  private labels: CSS2DRenderer;
   private scene = new THREE.Scene();
-  private camera: THREE.PerspectiveCamera;
+  private persp: THREE.PerspectiveCamera;
+  private ortho: THREE.OrthographicCamera;
+  private camera: THREE.PerspectiveCamera | THREE.OrthographicCamera;
   private controls: OrbitControls;
   private root = new THREE.Group();
   private meshes: GroupMesh[] = [];
   private edges: THREE.LineSegments | null = null;
+  private tags: Tag[] = [];
   private model: FoldModel | null = null;
+  private progress = 1;
   private materials: Record<"top" | "bottom" | "side" | "radius", THREE.MeshStandardMaterial>;
   private highlightMat: THREE.MeshStandardMaterial;
   private highlight: string | null = null;
   private hover: string | null = null;
   private raycaster = new THREE.Raycaster();
+  private sun: THREE.DirectionalLight;
+  private ground: THREE.Mesh;
+  private floor: THREE.Mesh;
   private needsRender = true;
-  private tween: { from: THREE.Vector3; to: THREE.Vector3; tFrom: THREE.Vector3; tTo: THREE.Vector3; upFrom: THREE.Vector3; upTo: THREE.Vector3; start: number } | null = null;
+  private tween: { from: THREE.Vector3; to: THREE.Vector3; tFrom: THREE.Vector3; tTo: THREE.Vector3; zFrom: number; zTo: number; start: number } | null = null;
   private showEdges = true;
+  private showTags = true;
+  private highlightRadii = false;
   private host: HTMLElement;
 
+  formatTag: (bendId: string) => { text: string; dir: number } = (id) => ({ text: id, dir: 0 });
   onBendHover: (id: string | null, x: number, y: number) => void = () => {};
   onBendClick: (id: string) => void = () => {};
 
@@ -50,33 +79,64 @@ export class View3D {
     this.renderer.setPixelRatio(window.devicePixelRatio || 1);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.05;
+    this.renderer.toneMappingExposure = 1.0;
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.domElement.className = "view-canvas";
     host.appendChild(this.renderer.domElement);
 
-    this.camera = new THREE.PerspectiveCamera(30, 1, 0.1, 100000);
-    this.camera.up.set(0, 0, 1);
-    this.camera.position.set(400, -600, 400);
+    this.labels = new CSS2DRenderer();
+    this.labels.domElement.className = "tag-layer";
+    host.appendChild(this.labels.domElement);
+
+    this.persp = new THREE.PerspectiveCamera(30, 1, 0.1, 100000);
+    this.ortho = new THREE.OrthographicCamera(-1, 1, 1, -1, -100000, 100000);
+    for (const c of [this.persp, this.ortho]) {
+      c.up.set(0, 0, 1);
+      c.position.set(400, -600, 400);
+    }
+    this.camera = this.persp;
 
     const pmrem = new THREE.PMREMGenerator(this.renderer);
     this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-    const key = new THREE.DirectionalLight(0xffffff, 1.4);
-    key.position.set(0.5, -0.8, 1);
-    this.camera.add(key);
-    this.scene.add(this.camera);
-    this.scene.add(new THREE.HemisphereLight(0xffffff, 0x404858, 0.6));
+    this.scene.environmentIntensity = 0.85;
+
+    // Key light with soft shadow (fixed in the world), fill light following the camera.
+    this.sun = new THREE.DirectionalLight(0xffffff, 1.6);
+    this.sun.castShadow = true;
+    this.sun.shadow.mapSize.set(2048, 2048);
+    this.sun.shadow.radius = 6;
+    this.sun.shadow.bias = -0.0004;
+    this.scene.add(this.sun, this.sun.target);
+    const fill = new THREE.DirectionalLight(0xffffff, 0.55);
+    fill.position.set(-0.4, 0.3, 1);
+    this.persp.add(fill);
+    this.ortho.add(fill.clone());
+    this.scene.add(this.persp, this.ortho);
+    this.scene.add(new THREE.HemisphereLight(0xf4f7ff, 0x30343c, 0.55));
+
+    this.ground = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.ShadowMaterial({ opacity: 0.28 }));
+    this.ground.receiveShadow = true;
+    this.ground.visible = false;
+    this.scene.add(this.ground);
+    this.floor = new THREE.Mesh(
+      new THREE.PlaneGeometry(1, 1),
+      new THREE.MeshBasicMaterial({ map: floorTexture(), transparent: true, depthWrite: false, toneMapped: false }),
+    );
+    this.floor.renderOrder = -1;
+    this.floor.visible = false;
+    this.scene.add(this.floor);
     this.scene.add(this.root);
 
     const mat = (color: string) =>
       new THREE.MeshStandardMaterial({
         color,
-        metalness: 0.25,
-        roughness: 0.48,
+        metalness: 0.32,
+        roughness: 0.42,
         side: THREE.DoubleSide,
         polygonOffset: true,
         polygonOffsetFactor: 1,
         polygonOffsetUnits: 1,
-        envMapIntensity: 0.9,
       });
     this.materials = { top: mat("#73b8fa"), bottom: mat("#f0b429"), side: mat("#3b4252"), radius: mat("#7ddc4a") };
     this.highlightMat = mat("#ff3b47");
@@ -102,7 +162,10 @@ export class View3D {
   setModel(model: FoldModel | null, progress = 1): void {
     this.clear();
     this.model = model;
+    this.progress = progress;
     if (!model) {
+      this.ground.visible = false;
+      this.floor.visible = false;
       this.needsRender = true;
       return;
     }
@@ -113,13 +176,175 @@ export class View3D {
       geometry.setIndex(g.index);
       this.computeNormals(geometry, g.kind);
       const mesh = new THREE.Mesh(geometry, this.materialFor(g.kind, g.bendId));
+      mesh.castShadow = true;
       mesh.userData.bendId = g.bendId;
       this.root.add(mesh);
       this.meshes.push({ kind: g.kind, bendId: g.bendId, mesh, geometry });
     });
     this.autoOrient(model);
+    this.buildTags(model);
     this.rebuildEdges();
+    this.updateStage();
     this.frame("iso", false);
+  }
+
+  setFold(progress: number, final = true): void {
+    if (!this.model) return;
+    this.progress = progress;
+    const positions = this.model.positionsAt(progress);
+    this.meshes.forEach((m, i) => {
+      const attr = m.geometry.getAttribute("position") as THREE.BufferAttribute;
+      (attr.array as Float32Array).set(positions[i]);
+      attr.needsUpdate = true;
+      this.computeNormals(m.geometry, m.kind);
+      m.geometry.computeBoundingSphere();
+      m.geometry.computeBoundingBox();
+    });
+    this.updateTags();
+    if (final) {
+      this.rebuildEdges();
+      this.updateStage();
+    } else if (this.edges) this.edges.visible = false;
+    this.needsRender = true;
+  }
+
+  setColors(c: View3DColors, highlightRadii: boolean): void {
+    this.materials.top.color.set(c.top);
+    this.materials.bottom.color.set(c.bottom);
+    this.materials.side.color.set(c.side);
+    this.materials.radius.color.set(c.radius);
+    if (highlightRadii !== this.highlightRadii) {
+      this.highlightRadii = highlightRadii;
+      this.applyHighlight();
+    }
+    this.needsRender = true;
+  }
+
+  setEdges(on: boolean): void {
+    this.showEdges = on;
+    if (this.edges) this.edges.visible = on;
+    this.needsRender = true;
+  }
+
+  setTags(on: boolean): void {
+    this.showTags = on;
+    for (const tag of this.tags) tag.obj.visible = on;
+    this.needsRender = true;
+  }
+
+  setXray(on: boolean): void {
+    for (const m of [...Object.values(this.materials), this.highlightMat]) {
+      m.transparent = on;
+      m.opacity = on ? 0.32 : 1;
+      m.depthWrite = !on;
+      m.needsUpdate = true;
+    }
+    for (const m of this.meshes) m.mesh.castShadow = !on;
+    this.needsRender = true;
+  }
+
+  setProjection(p: Projection): void {
+    const next = p === "ortho" ? this.ortho : this.persp;
+    if (next === this.camera) return;
+    // Keep the view: same direction and an equivalent zoom.
+    const target = this.controls.target.clone();
+    if (next === this.ortho) {
+      const dist = this.persp.position.distanceTo(target);
+      this.ortho.position.copy(this.persp.position);
+      this.ortho.zoom = 1;
+      this.setOrthoFrustum(2 * dist * Math.tan((this.persp.fov * Math.PI) / 360));
+    } else {
+      const h = (this.ortho.top - this.ortho.bottom) / this.ortho.zoom;
+      const d = h / (2 * Math.tan((this.persp.fov * Math.PI) / 360));
+      const dir = this.ortho.position.clone().sub(target).normalize();
+      this.persp.position.copy(target).add(dir.multiplyScalar(d));
+    }
+    this.camera = next;
+    this.camera.lookAt(target);
+    this.controls.object = next;
+    this.controls.update();
+    this.tween = null;
+    this.needsRender = true;
+  }
+
+  setHighlight(bendId: string | null): void {
+    this.highlight = bendId;
+    this.applyHighlight();
+  }
+
+  frame(preset: ViewPreset, animate = true): void {
+    const box = new THREE.Box3().setFromObject(this.root);
+    if (box.isEmpty()) return;
+    const center = box.getCenter(new THREE.Vector3());
+    const radius = box.getBoundingSphere(new THREE.Sphere()).radius || 1;
+    const aspect = Math.max(this.persp.aspect, 0.3);
+    const fov = (this.persp.fov * Math.PI) / 180;
+    const fit = Math.min(fov, 2 * Math.atan(Math.tan(fov / 2) * aspect));
+    const dist = (radius / Math.sin(fit / 2)) * 1.02;
+    const to = center.clone().add(DIRS[preset].clone().normalize().multiplyScalar(dist));
+    this.persp.near = Math.max(dist / 1000, 0.01);
+    this.persp.far = dist * 20;
+    this.persp.updateProjectionMatrix();
+    // Ortho: zoom so that the bounding sphere fits.
+    const orthoH = (2 * radius * 1.04) / Math.min(1, aspect);
+    const zoomTo = this.camera === this.ortho ? (this.ortho.top - this.ortho.bottom) / orthoH : 1;
+    if (!animate) {
+      this.camera.position.copy(to);
+      this.controls.target.copy(center);
+      if (this.camera === this.ortho) this.ortho.zoom = zoomTo;
+      this.camera.lookAt(center);
+      this.camera.updateProjectionMatrix();
+      this.controls.update();
+      this.tween = null;
+    } else {
+      this.tween = {
+        from: this.camera.position.clone(),
+        to,
+        tFrom: this.controls.target.clone(),
+        tTo: center,
+        zFrom: this.camera === this.ortho ? this.ortho.zoom : 1,
+        zTo: zoomTo,
+        start: performance.now(),
+      };
+    }
+    this.needsRender = true;
+  }
+
+  async toPNG(): Promise<Uint8Array> {
+    this.renderer.render(this.scene, this.camera);
+    const blob = await new Promise<Blob>((r) => this.renderer.domElement.toBlob((b) => r(b!), "image/png"));
+    return new Uint8Array(await blob.arrayBuffer());
+  }
+
+  refreshTheme(): void {
+    if (this.edges) {
+      const css = getComputedStyle(document.documentElement);
+      (this.edges.material as THREE.LineBasicMaterial).color.set(css.getPropertyValue("--edge-3d").trim() || "#0b0d12");
+    }
+    const light = document.documentElement.dataset.theme === "light";
+    (this.ground.material as THREE.ShadowMaterial).opacity = light ? 0.18 : 0.45;
+    (this.floor.material as THREE.MeshBasicMaterial).color.set(light ? "#d9dee8" : "#525c72");
+    for (const tag of this.tags) this.styleTag(tag);
+    this.needsRender = true;
+  }
+
+  // ---------- internals ----------
+
+  private materialFor(kind: GroupKind, bendId: string | null): THREE.Material {
+    if (bendId && (bendId === this.highlight || bendId === this.hover)) return this.highlightMat;
+    switch (kind) {
+      case "top": return this.materials.top;
+      case "bottom": return this.materials.bottom;
+      case "bend": return this.highlightRadii ? this.materials.radius : this.materials.top;
+      case "bendBottom": return this.highlightRadii ? this.materials.radius : this.materials.bottom;
+      default: return this.materials.side;
+    }
+  }
+
+  private applyHighlight(): void {
+    for (const m of this.meshes) m.mesh.material = this.materialFor(m.kind, m.bendId);
+    for (const tag of this.tags) tag.obj.element.classList.toggle("active", tag.bendId === this.highlight || tag.bendId === this.hover);
+    this.needsRender = true;
   }
 
   /**
@@ -138,131 +363,81 @@ export class View3D {
     this.root.updateMatrixWorld(true);
   }
 
-  setFold(progress: number, final = true): void {
-    if (!this.model) return;
-    const positions = this.model.positionsAt(progress);
-    this.meshes.forEach((m, i) => {
-      const attr = m.geometry.getAttribute("position") as THREE.BufferAttribute;
-      (attr.array as Float32Array).set(positions[i]);
-      attr.needsUpdate = true;
-      this.computeNormals(m.geometry, m.kind);
-      m.geometry.computeBoundingSphere();
-      m.geometry.computeBoundingBox();
-    });
-    if (final) this.rebuildEdges();
-    else if (this.edges) this.edges.visible = false;
-    this.needsRender = true;
-  }
-
-  setColors(c: View3DColors): void {
-    this.materials.top.color.set(c.top);
-    this.materials.bottom.color.set(c.bottom);
-    this.materials.side.color.set(c.side);
-    this.materials.radius.color.set(c.radius);
-    this.needsRender = true;
-  }
-
-  setEdges(on: boolean): void {
-    this.showEdges = on;
-    if (this.edges) this.edges.visible = on;
-    this.needsRender = true;
-  }
-
-  setXray(on: boolean): void {
-    for (const m of [...Object.values(this.materials), this.highlightMat]) {
-      m.transparent = on;
-      m.opacity = on ? 0.32 : 1;
-      m.depthWrite = !on;
-      m.needsUpdate = true;
-    }
-    this.needsRender = true;
-  }
-
-  setHighlight(bendId: string | null): void {
-    this.highlight = bendId;
-    this.applyHighlight();
-  }
-
-  frame(preset: ViewPreset, animate = true): void {
+  /** Ground shadow plane and shadow camera around the part. */
+  private updateStage(): void {
     const box = new THREE.Box3().setFromObject(this.root);
-    if (box.isEmpty()) return;
+    if (box.isEmpty()) {
+      this.ground.visible = false;
+      return;
+    }
+    const size = box.getSize(new THREE.Vector3());
     const center = box.getCenter(new THREE.Vector3());
-    const radius = box.getBoundingSphere(new THREE.Sphere()).radius || 1;
-    const dirs: Record<ViewPreset, THREE.Vector3> = {
-      iso: new THREE.Vector3(0.62, -1, 0.72),
-      front: new THREE.Vector3(0, -1, 0),
-      top: new THREE.Vector3(0, -0.004, 1),
-      right: new THREE.Vector3(1, 0, 0),
-    };
-    const ups: Record<ViewPreset, THREE.Vector3> = {
-      iso: new THREE.Vector3(0, 0, 1),
-      front: new THREE.Vector3(0, 0, 1),
-      top: new THREE.Vector3(0, 0, 1),
-      right: new THREE.Vector3(0, 0, 1),
-    };
-    const fov = (this.camera.fov * Math.PI) / 180;
-    const aspect = Math.max(this.camera.aspect, 0.3);
-    const fit = Math.min(fov, 2 * Math.atan(Math.tan(fov / 2) * aspect));
-    const dist = (radius / Math.sin(fit / 2)) * 1.08;
-    const to = center.clone().add(dirs[preset].normalize().multiplyScalar(dist));
-    this.camera.near = Math.max(dist / 1000, 0.01);
-    this.camera.far = dist * 20;
-    this.camera.updateProjectionMatrix();
-    if (!animate) {
-      this.camera.position.copy(to);
-      this.camera.up.copy(ups[preset]);
-      this.controls.target.copy(center);
-      this.camera.lookAt(center);
-      this.controls.update();
-      this.tween = null;
-    } else {
-      this.tween = {
-        from: this.camera.position.clone(),
-        to,
-        tFrom: this.controls.target.clone(),
-        tTo: center,
-        upFrom: this.camera.up.clone(),
-        upTo: ups[preset],
-        start: performance.now(),
+    const r = Math.max(size.x, size.y, size.z, 1);
+    this.ground.visible = true;
+    this.ground.position.set(center.x, center.y, box.min.z - r * 0.004);
+    this.ground.scale.set(r * 4, r * 4, 1);
+    this.floor.visible = true;
+    this.floor.position.set(center.x, center.y, box.min.z - r * 0.006);
+    this.floor.scale.set(r * 2.6, r * 2.6, 1);
+    this.sun.position.set(center.x + r * 0.5, center.y - r * 0.35, center.z + r * 1.3);
+    this.sun.target.position.copy(center);
+    const cam = this.sun.shadow.camera;
+    cam.left = -r * 1.2;
+    cam.right = r * 1.2;
+    cam.top = r * 1.2;
+    cam.bottom = -r * 1.2;
+    cam.near = 0.1;
+    cam.far = r * 6;
+    cam.updateProjectionMatrix();
+    this.sun.shadow.normalBias = r * 0.0015;
+    this.needsRender = true;
+  }
+
+  private buildTags(model: FoldModel): void {
+    const seen = new Set<string>();
+    model.links.forEach((l, li) => {
+      if (seen.has(l.bend.id) || !l.inTree) return;
+      const mapIdx = model.mappings.findIndex((m) => m.type === "bend" && m.seg === li);
+      if (mapIdx < 0) return;
+      seen.add(l.bend.id);
+      const el = document.createElement("div");
+      el.className = "bend-tag";
+      const obj = new CSS2DObject(el);
+      obj.center.set(0.5, 0.5);
+      // Midpoint of the bend line, on the outer (convex) face.
+      const tag: Tag = {
+        bendId: l.bend.id,
+        mapIdx,
+        x: (l.start[0] + l.end[0]) / 2,
+        y: (l.start[1] + l.end[1]) / 2,
+        z: (-l.sigma * model.thickness) / 2,
+        obj,
       };
+      this.styleTag(tag);
+      obj.visible = this.showTags;
+      this.root.add(obj);
+      this.tags.push(tag);
+    });
+    this.updateTags();
+  }
+
+  private styleTag(tag: Tag): void {
+    const { text, dir } = this.formatTag(tag.bendId);
+    tag.obj.element.textContent = text;
+    tag.obj.element.dataset.dir = dir > 0 ? "up" : dir < 0 ? "down" : "zero";
+  }
+
+  private updateTags(): void {
+    if (!this.model || !this.tags.length) return;
+    const map = this.model.pointMapper(this.progress);
+    for (const tag of this.tags) {
+      const q = map(tag.mapIdx, tag.x, tag.y, tag.z);
+      tag.obj.position.set(q[0], q[1], q[2]);
     }
-    this.needsRender = true;
-  }
-
-  async toPNG(): Promise<Uint8Array> {
-    this.renderer.render(this.scene, this.camera);
-    const blob = await new Promise<Blob>((r) => this.renderer.domElement.toBlob((b) => r(b!), "image/png"));
-    return new Uint8Array(await blob.arrayBuffer());
-  }
-
-  /** Folded bounding box size (x, y, z) at the current progress. */
-  size(): THREE.Vector3 {
-    return new THREE.Box3().setFromObject(this.root).getSize(new THREE.Vector3());
-  }
-
-  requestRender(): void {
-    this.needsRender = true;
-  }
-
-  // ---------- internals ----------
-
-  private materialFor(kind: GroupKind, bendId: string | null): THREE.Material {
-    if (bendId && (bendId === this.highlight || bendId === this.hover)) return this.highlightMat;
-    switch (kind) {
-      case "top": return this.materials.top;
-      case "bottom": return this.materials.bottom;
-      case "bend": return this.materials.radius;
-      default: return this.materials.side;
-    }
-  }
-
-  private applyHighlight(): void {
-    for (const m of this.meshes) m.mesh.material = this.materialFor(m.kind, m.bendId);
-    this.needsRender = true;
   }
 
   private computeNormals(geometry: THREE.BufferGeometry, kind: GroupKind): void {
-    if (kind !== "bend") {
+    if (kind !== "bend" && kind !== "bendBottom") {
       geometry.computeVertexNormals();
       return;
     }
@@ -274,22 +449,16 @@ export class View3D {
       `${Math.round(pos.getX(i) * 1000)},${Math.round(pos.getY(i) * 1000)},${Math.round(pos.getZ(i) * 1000)}`;
     const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3();
     const n = new THREE.Vector3();
-    const faceN: THREE.Vector3[] = [];
     for (let f = 0; f < index.count; f += 3) {
       a.fromBufferAttribute(pos, index.getX(f));
       b.fromBufferAttribute(pos, index.getX(f + 1));
       c.fromBufferAttribute(pos, index.getX(f + 2));
       n.subVectors(c, b).cross(a.clone().sub(b));
-      faceN.push(n.clone());
-    }
-    // Orient consistently with the first face normal of each vertex key.
-    for (let f = 0; f < index.count; f += 3) {
-      const fn = faceN[f / 3];
       for (let k = 0; k < 3; k++) {
         const kk = key(index.getX(f + k));
         const v = acc.get(kk);
-        if (!v) acc.set(kk, fn.clone());
-        else v.add(fn.dot(v) < 0 ? fn.clone().negate() : fn);
+        if (!v) acc.set(kk, n.clone());
+        else v.add(n.dot(v) < 0 ? n.clone().negate() : n);
       }
     }
     const normals = new Float32Array(pos.count * 3);
@@ -328,18 +497,10 @@ export class View3D {
     welded.dispose();
     const css = getComputedStyle(document.documentElement);
     const color = css.getPropertyValue("--edge-3d").trim() || "#0b0d12";
-    this.edges = new THREE.LineSegments(edgesGeo, new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.85 }));
+    this.edges = new THREE.LineSegments(edgesGeo, new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.7 }));
     this.edges.visible = this.showEdges;
     this.edges.raycast = () => {};
     this.root.add(this.edges);
-    this.needsRender = true;
-  }
-
-  refreshTheme(): void {
-    if (this.edges) {
-      const css = getComputedStyle(document.documentElement);
-      (this.edges.material as THREE.LineBasicMaterial).color.set(css.getPropertyValue("--edge-3d").trim() || "#0b0d12");
-    }
     this.needsRender = true;
   }
 
@@ -349,11 +510,25 @@ export class View3D {
       m.geometry.dispose();
     }
     this.meshes = [];
+    for (const tag of this.tags) {
+      this.root.remove(tag.obj);
+      tag.obj.element.remove();
+    }
+    this.tags = [];
     if (this.edges) {
       this.root.remove(this.edges);
       this.edges.geometry.dispose();
       this.edges = null;
     }
+  }
+
+  private setOrthoFrustum(height: number): void {
+    const aspect = this.persp.aspect;
+    this.ortho.top = height / 2;
+    this.ortho.bottom = -height / 2;
+    this.ortho.left = (-height / 2) * aspect;
+    this.ortho.right = (height / 2) * aspect;
+    this.ortho.updateProjectionMatrix();
   }
 
   private resize(): void {
@@ -362,8 +537,10 @@ export class View3D {
     if (w < 2 || h < 2) return;
     this.renderer.setPixelRatio(window.devicePixelRatio || 1);
     this.renderer.setSize(w, h, false);
-    this.camera.aspect = w / h;
-    this.camera.updateProjectionMatrix();
+    this.labels.setSize(w, h);
+    this.persp.aspect = w / h;
+    this.persp.updateProjectionMatrix();
+    this.setOrthoFrustum(this.ortho.top - this.ortho.bottom || 1);
     this.needsRender = true;
   }
 
@@ -416,7 +593,10 @@ export class View3D {
       const e = k < 0.5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2;
       this.camera.position.lerpVectors(this.tween.from, this.tween.to, e);
       this.controls.target.lerpVectors(this.tween.tFrom, this.tween.tTo, e);
-      this.camera.up.lerpVectors(this.tween.upFrom, this.tween.upTo, e).normalize();
+      if (this.camera === this.ortho) {
+        this.ortho.zoom = this.tween.zFrom + (this.tween.zTo - this.tween.zFrom) * e;
+        this.ortho.updateProjectionMatrix();
+      }
       this.camera.lookAt(this.controls.target);
       if (k >= 1) this.tween = null;
       this.needsRender = true;
@@ -425,5 +605,23 @@ export class View3D {
     if (!this.needsRender) return;
     this.needsRender = false;
     this.renderer.render(this.scene, this.camera);
+    this.labels.render(this.scene, this.camera);
   };
+}
+
+/** Soft round floor patch that fades out, so the part has a ground to stand on. */
+function floorTexture(): THREE.Texture {
+  const size = 256;
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = size;
+  const ctx = canvas.getContext("2d")!;
+  const g = ctx.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
+  g.addColorStop(0, "rgba(255,255,255,0.55)");
+  g.addColorStop(0.45, "rgba(255,255,255,0.28)");
+  g.addColorStop(1, "rgba(255,255,255,0)");
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, size, size);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
 }

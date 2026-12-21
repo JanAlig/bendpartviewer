@@ -18,7 +18,7 @@ import {
 } from "./geom.ts";
 import type { Bend, Part, Vec2 } from "./model.ts";
 
-export type GroupKind = "top" | "bottom" | "side" | "bend" | "bendSide";
+export type GroupKind = "top" | "bottom" | "side" | "bend" | "bendBottom" | "bendSide";
 
 export interface MeshGroup {
   kind: GroupKind;
@@ -68,6 +68,8 @@ export interface FoldModel {
   mappings: Mapping[];
   root: number;
   positionsAt(progress: number): Float32Array[];
+  /** Maps a flat point (with its mapping index) into 3D for the given progress. */
+  pointMapper(progress: number): (mapIdx: number, x: number, y: number, z: number) => Vec3;
   transformsAt(progress: number): Rigid[];
 }
 
@@ -304,6 +306,7 @@ export function buildFoldModel(part: Part, options: { invert?: boolean } = {}): 
       const mapIdx = mappings.length - 1;
       const bendId = l.bend.id;
       const faces = groupFor("bend", bendId);
+      const facesBottom = groupFor("bendBottom", bendId);
       const walls = groupFor("bendSide", bendId);
       const bandCount = Math.max(2, Math.ceil((l.theta * 180) / Math.PI / 6 / 2));
       const nSide = scale2(l.n, side);
@@ -314,7 +317,7 @@ export function buildFoldModel(part: Part, options: { invert?: boolean } = {}): 
         const b = k === bandCount - 1 ? l.h + PAD : bandEdges[k + 1];
         const band = safeOp(() => clip.intersection(region, stripPolygon(l, nSide, a, b)), []);
         if (!band.length) continue;
-        addFaces(band, mapIdx, faces, faces);
+        addFaces(band, mapIdx, faces, facesBottom);
         addSides(band, mapIdx, walls, (p, q) =>
           bandEdges.some((w) => onLine(l, p, q, side * w)) || onLine(l, p, q, side * l.h),
         );
@@ -351,7 +354,7 @@ export function buildFoldModel(part: Part, options: { invert?: boolean } = {}): 
     return result;
   };
 
-  const positionsAt = (progress: number): Float32Array[] => {
+  const pointMapper = (progress: number) => {
     const p = Math.min(Math.max(progress, 0), 1);
     const tr = transformsAt(p);
     // Per-link bend-zone parameters for this progress.
@@ -366,33 +369,29 @@ export function buildFoldModel(part: Part, options: { invert?: boolean } = {}): 
       const axis: Vec3 = [l.sigma * l.n[1], -l.sigma * l.n[0], 0];
       return { flat: false, parentM, th, c, axis };
     });
+    return (mapIdx: number, x: number, y: number, z: number): Vec3 => {
+      const m = mappings[mapIdx];
+      if (m.type === "plate") return apply(tr[m.surface], x, y, z);
+      const l = links[m.seg];
+      const info = linkInfo[m.seg];
+      if (info.flat) return apply(info.parentM, x, y, z);
+      const rel: Vec2 = [x - l.start[0], y - l.start[1]];
+      const w = Math.min(Math.max(dot2(rel, l.n), -l.h), l.h);
+      const f = (w + l.h) / (2 * l.h);
+      // Point projected back to the parent tangent line, then rolled onto the arc.
+      const px = x - (w + l.h) * l.n[0];
+      const py = y - (w + l.h) * l.n[1];
+      const local = apply(rotationAbout(info.c, info.axis, f * info.th), px, py, z);
+      return apply(info.parentM, local[0], local[1], local[2]);
+    };
+  };
 
+  const positionsAt = (progress: number): Float32Array[] => {
+    const map = pointMapper(progress);
     return groups.map((g) => {
       const out = new Float32Array(g.flat.length);
       for (let v = 0; v < g.map.length; v++) {
-        const x = g.flat[v * 3];
-        const y = g.flat[v * 3 + 1];
-        const z = g.flat[v * 3 + 2];
-        const m = mappings[g.map[v]];
-        let q: Vec3;
-        if (m.type === "plate") {
-          q = apply(tr[m.surface], x, y, z);
-        } else {
-          const l = links[m.seg];
-          const info = linkInfo[m.seg];
-          if (info.flat) {
-            q = apply(info.parentM, x, y, z);
-          } else {
-            const rel: Vec2 = [x - l.start[0], y - l.start[1]];
-            const w = Math.min(Math.max(dot2(rel, l.n), -l.h), l.h);
-            const f = (w + l.h) / (2 * l.h);
-            // Point projected back to the parent tangent line, then rolled onto the arc.
-            const px = x - (w + l.h) * l.n[0];
-            const py = y - (w + l.h) * l.n[1];
-            const local = apply(rotationAbout(info.c, info.axis, f * info.th), px, py, z);
-            q = apply(info.parentM, local[0], local[1], local[2]);
-          }
-        }
+        const q = map(g.map[v], g.flat[v * 3], g.flat[v * 3 + 1], g.flat[v * 3 + 2]);
         out[v * 3] = q[0];
         out[v * 3 + 1] = q[1];
         out[v * 3 + 2] = q[2];
@@ -401,7 +400,7 @@ export function buildFoldModel(part: Part, options: { invert?: boolean } = {}): 
     });
   };
 
-  return { part, thickness: t, links, groups, mappings, root, positionsAt, transformsAt };
+  return { part, thickness: t, links, groups, mappings, root, positionsAt, pointMapper, transformsAt };
 }
 
 /** Axis-aligned bounding box of positions. */

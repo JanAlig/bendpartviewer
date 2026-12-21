@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
-    "test": "node --experimental-strip-types --no-warnings tests/run.ts",
+    "test": "node --experimental-strip-types --no-warnings tests/run.ts && node --experimental-strip-types --no-warnings tests/verify.ts",
     "tauri": "tauri"
   },
   "dependencies": {

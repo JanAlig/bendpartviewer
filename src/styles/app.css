@@ -1195,3 +1195,42 @@ input[type="color"]::-webkit-color-swatch {
 ::-webkit-scrollbar-track {
   background: transparent;
 }
+
+/* ---------- 3D bend sequence tags ---------- */
+
+.tag-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 1;
+}
+
+.bend-tag {
+  min-width: 20px;
+  height: 20px;
+  padding: 0 5px;
+  border-radius: 999px;
+  display: grid;
+  place-items: center;
+  font-size: 11px;
+  font-weight: 700;
+  color: #fff;
+  background: rgba(20, 24, 32, 0.82);
+  border: 1.5px solid var(--bend-zero);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35);
+  transition: transform 0.12s, background 0.12s;
+}
+
+.bend-tag[data-dir="up"] {
+  border-color: var(--bend-up);
+}
+
+.bend-tag[data-dir="down"] {
+  border-color: var(--bend-down);
+}
+
+.bend-tag.active {
+  background: var(--accent);
+  border-color: #fff;
+  transform: scale(1.25);
+}

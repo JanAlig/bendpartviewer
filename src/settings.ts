@@ -14,6 +14,9 @@ export interface Settings {
   radiusColor: string;
   background3d: string;
   showEdges: boolean;
+  showBendTags: boolean;
+  highlightRadii: boolean;
+  projection: "persp" | "ortho";
   showLabels: boolean;
   showTools: boolean;
   textSize: number;
@@ -36,6 +39,9 @@ export const DEFAULT_SETTINGS: Settings = {
   radiusColor: "#7ddc4a",
   background3d: "",
   showEdges: true,
+  showBendTags: true,
+  highlightRadii: false,
+  projection: "persp",
   showLabels: true,
   showTools: true,
   textSize: 12,
@@ -70,6 +76,9 @@ export function normalizeSettings(raw: unknown): Settings {
   pick("radiusColor", "radius_color");
   pick("background3d");
   pick("showEdges");
+  pick("showBendTags");
+  pick("highlightRadii");
+  pick("projection");
   pick("showLabels");
   pick("showTools");
   pick("textSize");
@@ -79,6 +88,7 @@ export function normalizeSettings(raw: unknown): Settings {
   if (Array.isArray(r.recent)) s.recent = r.recent.filter((x) => typeof x === "string").slice(0, 12);
   if (s.language !== "de" && s.language !== "en") s.language = "de";
   if (!["split", "2d", "3d"].includes(s.viewMode)) s.viewMode = "split";
+  if (s.projection !== "ortho") s.projection = "persp";
   s.splitRatio = Math.min(0.85, Math.max(0.15, s.splitRatio));
   s.textSize = Math.min(28, Math.max(8, s.textSize));
   return s;
