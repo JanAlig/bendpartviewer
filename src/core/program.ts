@@ -332,18 +332,53 @@ function onPart(model: FoldModel, p: Vec2): boolean {
 
 /** Length of the straight stop edge whose middle is `p`, parallel to `dir`. */
 function stopEdgeLength(model: FoldModel, p: Vec2, dir: Vec2): number | null {
+  const segs: [Vec2, Vec2][] = [];
+  for (const s of model.part.surfaces) for (let k = 0; k < s.outer.length; k++) segs.push([s.outer[k], s.outer[(k + 1) % s.outer.length]]);
+  for (const b of model.part.bends) for (const g of b.segments) segs.push([g.start, g.end]);
+  const dl = Math.hypot(dir[0], dir[1]) || 1;
+  const u: Vec2 = [dir[0] / dl, dir[1] / dl];
+  const along = (q: Vec2) => (q[0] - p[0]) * u[0] + (q[1] - p[1]) * u[1];
+  const off = (q: Vec2) => Math.abs((q[0] - p[0]) * u[1] - (q[1] - p[1]) * u[0]);
+  // Exact: an edge whose middle is the point.
   let best: number | null = null;
-  const consider = (a: Vec2, b: Vec2) => {
-    const dx = b[0] - a[0];
-    const dy = b[1] - a[1];
-    const l = Math.hypot(dx, dy);
-    if (l < 1e-6 || Math.abs(dx * dir[1] - dy * dir[0]) / l > 0.01) return;
-    const mid: Vec2 = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
-    if (Math.hypot(mid[0] - p[0], mid[1] - p[1]) < 0.05 && (best === null || l > best)) best = l;
-  };
-  for (const s of model.part.surfaces) for (let k = 0; k < s.outer.length; k++) consider(s.outer[k], s.outer[(k + 1) % s.outer.length]);
-  for (const b of model.part.bends) for (const g of b.segments) consider(g.start, g.end);
-  return best;
+  for (const [a, b] of segs) {
+    const l = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    if (l < 1e-6 || off(a) > 0.02 || off(b) > 0.02) continue;
+    if (Math.abs(along(a) + along(b)) < 0.1 && (best === null || l > best)) best = l;
+  }
+  if (best !== null) return best;
+  // BySoft's edge can run on into a corner rounding: take the straight run on
+  // the line through the point (collinear pieces joined) and assume the point
+  // is its middle, i.e. the edge reaches as far on the other side.
+  // Only the outline of the surface the point lies on: an edge does not run on
+  // over a bend line into a neighbouring flange (that one stands up in 3D).
+  const onLine = ([a, b]: [Vec2, Vec2]) => off(a) < 0.02 && off(b) < 0.02 && Math.hypot(b[0] - a[0], b[1] - a[1]) > 1e-6;
+  const holds = ([a, b]: [Vec2, Vec2]) => onLine([a, b]) && Math.min(along(a), along(b)) <= 0.05 && Math.max(along(a), along(b)) >= -0.05;
+  const own = model.part.surfaces
+    .map((sf) => sf.outer.map((q, k) => [q, sf.outer[(k + 1) % sf.outer.length]] as [Vec2, Vec2]))
+    .filter((edges) => edges.some(holds));
+  const parts = (own.length ? own.flat() : segs)
+    .filter(onLine)
+    .map(([a, b]) => [Math.min(along(a), along(b)), Math.max(along(a), along(b))] as [number, number])
+    .sort((x, y) => x[0] - y[0]);
+  let lo = 0;
+  let hi = 0;
+  let found = false;
+  for (const [s0, s1] of parts) {
+    if (!found) {
+      if (s0 <= 0.05 && s1 >= -0.05) {
+        lo = s0;
+        hi = s1;
+        found = true;
+      }
+      continue;
+    }
+    if (s0 <= hi + 0.05) hi = Math.max(hi, s1);
+  }
+  if (!found) return null;
+  // Extend backwards over pieces touching the start.
+  for (const [s0, s1] of [...parts].reverse()) if (s1 >= lo - 0.05 && s0 < lo) lo = s0;
+  return 2 * Math.max(-lo, hi);
 }
 
 interface Placement {
