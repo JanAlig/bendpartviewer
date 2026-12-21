@@ -759,6 +759,11 @@ export class View2D {
         mx = p[0] + ux * reach;
         my = p[1] + uy * reach;
       }
+      // Keep the value on screen.
+      const cw = this.canvas.clientWidth;
+      const chh = this.canvas.clientHeight;
+      mx = Math.min(Math.max(mx, tw / 2 + 6), cw - tw / 2 - 6);
+      my = Math.min(Math.max(my, th / 2 + 6), chh - th / 2 - 6);
       ctx.save();
       ctx.font = `800 ${this.opts.textSize + 4}px Inter, "Segoe UI", system-ui, sans-serif`;
       roundRect(ctx, mx - tw / 2, my - th / 2, tw, th, th / 2);

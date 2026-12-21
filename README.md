@@ -32,7 +32,9 @@ BPV 4 is a complete rewrite with [Tauri](https://tauri.app) (Rust) and a web UI 
   the current bend and the fingers with the X dimension. `←` `→` / `Enter` go through the steps.
   The bend animation is like at the machine: the punch comes down onto the sheet first, then pushes it
   into the die between the shoulders.
-- **BySoft system folder** (settings, default `C:\BystronicData\BySoftCam\System`): tool library.
+- **BySoft system folder** (settings, default `C:\BystronicData\BySoftCam\System`): the real punch and
+  die contours (`UpperTools/*.box`, `LowerTools/*.box`) with their segments are drawn in the press brake
+  view and on the step card (height, V opening, radii). Without the folder, generic shapes are used.
   BPV only reads there – files are opened read-only with full sharing, never written or locked.
 - **Automatic dimensioning** (`A`): every bend is dimensioned from the edge it is gauged against at the
   press brake – a straight outer edge parallel to the bend that a back-gauge finger can reach, or the
@@ -146,7 +148,9 @@ BPV 4 ist komplett neu gebaut mit [Tauri](https://tauri.app) (Rust) und einer We
   stehen die Schrittnummern auf den Biegelinien, die aktuelle Biegung und die Finger mit dem X-Mass.
   `←` `→` / `Enter` blättern durch die Schritte. Die Biegeanimation läuft wie an der Maschine: erst fährt
   der Stempel aufs Blech, dann drückt er es zwischen den Matrizenschultern ins V.
-- **BySoft-Systemordner** (Einstellungen, Standard `C:\BystronicData\BySoftCam\System`): Werkzeugbibliothek.
+- **BySoft-Systemordner** (Einstellungen, Standard `C:\BystronicData\BySoftCam\System`): die echten
+  Stempel- und Matrizenkonturen (`UpperTools/*.box`, `LowerTools/*.box`) mit ihren Segmenten erscheinen in der
+  Maschinenansicht und auf der Schritt-Karte (Höhe, V-Öffnung, Radien). Ohne Ordner: generische Formen.
   BPV liest dort nur – Dateien werden schreibgeschützt und ohne Sperre geöffnet, nie geschrieben.
 - **Automatische Bemassung** (`A`): jede Biegung wird ab der Kante bemasst, an der sie an der Abkantpresse
   angelegt wird – eine gerade Aussenkante parallel zur Biegung, die der Hinteranschlag erreicht, oder der

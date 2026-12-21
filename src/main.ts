@@ -5,6 +5,7 @@ import { buildFoldModel, bounds3, type FoldModel } from "./core/fold.ts";
 import { flatOutline, ringArea } from "./core/geom.ts";
 import { parseBendpart, type Bend, type Part, type Vec2 } from "./core/model.ts";
 import { buildProgram, type Handling, type Program, type ProgramStep } from "./core/program.ts";
+import { parseToolBox, toolPath, type ToolLibrary, type ToolShape } from "./core/tools.ts";
 import { fmt, getLang, setLang, t, type Lang, type TKey } from "./i18n.ts";
 import * as platform from "./platform.ts";
 import { DEFAULT_SETTINGS, normalizeSettings, type Settings } from "./settings.ts";
@@ -36,6 +37,7 @@ const state = {
   playing: false,
   foldedSize: null as [number, number, number] | null,
   program: null as Program | null,
+  tools: null as ToolLibrary | null,
   step: 0,
   stepQ: 0,
 };
@@ -520,6 +522,13 @@ function bedDiagram(prog: Program, step: ProgramStep): string {
   return `<svg class="bed" viewBox="-4 -4 ${W + 8} 60" preserveAspectRatio="none"><rect x="0" y="40" width="${W}" height="3" class="beam"/>${rects}${part}${fingers}${ticks}</svg>`;
 }
 
+function toolRow(kind: "upper" | "lower", name: string | null): string {
+  const shape = name ? state.tools?.get(name) : undefined;
+  const pic = shape ? toolSvg(shape) : icon(kind === "upper" ? "punch" : "die", 20);
+  const info = toolInfo(shape);
+  return `<div class="tool-row ${kind}"><i class="${shape ? "real" : ""}">${pic}</i><div><small>${t(kind === "upper" ? "progUpper" : "progLower")}</small><b>${esc(name ?? "–")}</b>${info ? `<em>${info}</em>` : ""}</div></div>`;
+}
+
 function renderProgram(): void {
   const panel = $("#progPanel");
   if (!inProgram()) {
@@ -597,12 +606,75 @@ function renderProgram(): void {
 
     <section class="prog-card tools ${toolChange ? "attn" : ""}">
       <h4>${t("progTools")}${stNo ? ` · ${t("progStation", { n: stNo })}` : ""}</h4>
-      <div class="tool-row upper"><i>${icon("punch", 20)}</i><div><small>${t("progUpper")}</small><b>${esc(step.upperTool ?? "–")}</b></div></div>
-      <div class="tool-row lower"><i>${icon("die", 20)}</i><div><small>${t("progLower")}</small><b>${esc(step.lowerTool ?? "–")}</b></div></div>
+      ${toolRow("upper", step.upperTool)}
+      ${toolRow("lower", step.lowerTool)}
       ${st ? `<div class="prog-sub">${fmt(st.left, 1)} – ${fmt(st.left + st.length, 1)} mm · ${fmt(st.length, 0)} mm${st.lowerSegments.length > 1 ? ` (${st.lowerSegments.map((x) => fmt(x, 0)).join(" + ")})` : ""}</div>` : ""}
       ${prog.stations.length ? bedDiagram(prog, step) : ""}
       ${toolChange ? `<div class="prog-warn">${t("progToolChange")}</div>` : ""}
     </section>`;
+}
+
+/**
+ * Tool shapes of the part's program from the BySoft system folder (desktop),
+ * or from samples/bysoft in the browser dev mode. Read only; missing tools
+ * keep the generic shapes.
+ */
+async function loadTools(part: Part): Promise<void> {
+  const wanted = new Map<string, "upper" | "lower">();
+  for (const s of part.stations) {
+    if (s.upper) wanted.set(s.upper, "upper");
+    if (s.lower) wanted.set(s.lower, "lower");
+  }
+  for (const s of part.steps) {
+    if (s.upperTool) wanted.set(s.upperTool, "upper");
+    if (s.lowerTool) wanted.set(s.lowerTool, "lower");
+  }
+  if (!wanted.size) return;
+  const root = state.settings.bysoftSystem;
+  if (platform.isDesktop && !root) return;
+  const lib: ToolLibrary = new Map();
+  await Promise.all(
+    [...wanted].map(async ([name, kind]) => {
+      try {
+        let bytes: Uint8Array;
+        if (platform.isDesktop) bytes = await platform.bysoftRead(root, toolPath(kind, name));
+        else {
+          const res = await fetch(`/samples/bysoft/${toolPath(kind, name)}`);
+          if (!res.ok) return;
+          bytes = new Uint8Array(await res.arrayBuffer());
+        }
+        const shape = parseToolBox(await platform.decodeBytes(bytes));
+        if (shape) lib.set(name, shape);
+      } catch {
+        // Not in the library: generic shape.
+      }
+    }),
+  );
+  if (state.part !== part || !lib.size) return;
+  state.tools = lib;
+  view3d.setToolLibrary(lib);
+  rebuildModel(false);
+}
+
+/** Small cross-section drawing of a tool for the step card. */
+function toolSvg(shape: ToolShape | undefined): string {
+  if (!shape) return "";
+  const p = shape.profile;
+  const xs = p.map((q) => q[0]);
+  const ys = p.map((q) => q[1]);
+  const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+  const pad = 2;
+  const d = p.map((q, i) => `${i ? "L" : "M"}${(q[0] - x0 + pad).toFixed(2)} ${(y1 - q[1] + pad).toFixed(2)}`).join("") + "Z";
+  return `<svg class="tool-shape" viewBox="0 0 ${(x1 - x0 + 2 * pad).toFixed(1)} ${(y1 - y0 + 2 * pad).toFixed(1)}"><path d="${d}"/></svg>`;
+}
+
+function toolInfo(shape: ToolShape | undefined): string {
+  if (!shape) return "";
+  const parts = [`H ${fmt(shape.height, 0)}`];
+  if (shape.kind === "upper" && shape.radius !== null) parts.push(`R ${fmt(shape.radius, 1)}`);
+  if (shape.kind === "lower" && shape.opening !== null) parts.push(`V ${fmt(shape.opening, 0)}`, shape.openingRadius !== null ? `R ${fmt(shape.openingRadius, 1)}` : "");
+  if (shape.description) parts.push(esc(shape.description));
+  return parts.filter(Boolean).join(" · ");
 }
 
 // ---------------------------------------------------------------------------
@@ -624,7 +696,7 @@ function rebuildModel(resetCamera: boolean): void {
   }
   view3d.setModel(state.model, state.fold);
   try {
-    state.program = state.model ? buildProgram(state.model) : null;
+    state.program = state.model ? buildProgram(state.model, state.tools) : null;
   } catch (err) {
     console.error(err);
     state.program = null;
@@ -651,7 +723,10 @@ async function loadFile(file: platform.LoadedFile): Promise<void> {
   state.fold = 1;
   syncFoldUI();
   view2d.setPart(part, state.outline);
+  state.tools = null;
+  view3d.setToolLibrary(null);
   rebuildModel(true);
+  void loadTools(part);
   $("#emptyState").hidden = true;
   renderChips();
   renderBends();
@@ -830,6 +905,7 @@ function openSettings(): void {
         saveSettings();
         $<HTMLInputElement>("#bysoftDir").value = folder;
         checkBysoft();
+        if (state.part) void loadTools(state.part);
       }
       return;
     }
@@ -848,7 +924,10 @@ function openSettings(): void {
       state.settings.bysoftSystem = input.value.trim();
       saveSettings();
       clearTimeout(bysoftTimer);
-      bysoftTimer = window.setTimeout(checkBysoft, 400);
+      bysoftTimer = window.setTimeout(() => {
+        checkBysoft();
+        if (state.part) void loadTools(state.part);
+      }, 400);
       return;
     }
     const key = input.dataset.key as keyof Settings | undefined;

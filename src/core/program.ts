@@ -9,7 +9,7 @@
 import type { BendLink, FoldModel, Progress } from "./fold.ts";
 import { apply, compose, rotationAbout, translation, type Rigid, type Vec3 } from "./geom.ts";
 import type { Bend, GaugeFinger, Part, ProcessStep, ToolStation, Vec2 } from "./model.ts";
-import { dieOpening, type DieOpening } from "./tools.ts";
+import { dieFor, type DieOpening, type ToolLibrary } from "./tools.ts";
 
 /**
  * Share of a step's progress `q` in which the punch only comes down onto the
@@ -106,7 +106,7 @@ function stepDeviation(s: ProcessStep, bend: Bend): number {
   return Math.min(Math.max(180 - s.angle, 0), Math.max(full, 180 - s.angle));
 }
 
-export function buildProgram(model: FoldModel): Program | null {
+export function buildProgram(model: FoldModel, tools: ToolLibrary | null = null): Program | null {
   const part: Part = model.part;
   if (!part.steps.length) return null;
   const t = model.thickness;
@@ -180,7 +180,7 @@ export function buildProgram(model: FoldModel): Program | null {
     const tiltShare = hemClose ? (shorterSide(model, start, n) > 0 ? 0 : 1) : 0.5;
 
     const lowerName = station?.lower ?? s.lowerTool ?? bend.lowerTool;
-    const die = dieOpening(lowerName, t);
+    const die = dieFor(lowerName, t, tools);
     // How deep the bend sits in the die: the flanges lie on the die shoulders
     // (+/- V/2 at y = 0) and the punch tip touches the inside of the bend.
     const sinkAt = (q: number): number => {

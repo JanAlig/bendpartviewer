@@ -7,6 +7,7 @@ import { buildFoldModel, bounds3 } from "../src/core/fold.ts";
 import { flatOutline } from "../src/core/geom.ts";
 import { autoDimension } from "../src/core/autodim.ts";
 import { buildProgram } from "../src/core/program.ts";
+import { parseToolBox } from "../src/core/tools.ts";
 import { apply, compose } from "../src/core/geom.ts";
 
 const distSeg = (p: number[], a: number[], b: number[]) => {
@@ -113,5 +114,20 @@ for (const file of readdirSync(dir).filter((f) => f.endsWith(".bendpart")).sort(
     check(Math.abs(d[1] - 50) < 0.05 && Math.abs(d[2] - 50) < 0.05, `outer 50x50 expected, got ${dims}`);
   }
 }
+// BySoft tool library samples: contour, opening, zero at tip / die top.
+const toolDir = join(dir, "bysoft");
+for (const kind of ["UpperTools", "LowerTools"]) {
+  for (const f of readdirSync(join(toolDir, kind)).filter((x) => x.endsWith(".box"))) {
+    const tool = parseToolBox(gunzipSync(readFileSync(join(toolDir, kind, f))).toString("utf8"));
+    check(!!tool && tool.profile.length > 10, `${f}: contour`);
+    if (!tool) continue;
+    const ys = tool.profile.map((p) => p[1]);
+    if (tool.kind === "upper") check(Math.abs(Math.min(...ys)) < 1e-9 && Math.abs(Math.max(...ys) - tool.height) < 1, `${f}: tip at 0, height ${tool.height}`);
+    else check(Math.abs(Math.max(...ys)) < 1e-9 && tool.opening === Number(/^V(\d+)/.exec(f)![1]), `${f}: die top at 0, V ${tool.opening}`);
+    check(tool.segments.length > 5, `${f}: segments`);
+  }
+}
+console.log("tools: bysoft samples parsed");
+
 console.log(failures ? `\n${failures} failure(s)` : "\nall checks passed");
 process.exit(failures ? 1 : 0);

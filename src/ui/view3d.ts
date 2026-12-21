@@ -8,6 +8,7 @@ import { mergeVertices } from "three/addons/utils/BufferGeometryUtils.js";
 import type { FoldModel, GroupKind } from "../core/fold.ts";
 import { APPROACH, PUNCH_LIFT, type Program, type ProgramStep } from "../core/program.ts";
 import { MACHINE_TO_VIEW, MachineScene } from "./machine3d.ts";
+import type { ToolLibrary } from "../core/tools.ts";
 
 export interface View3DColors {
   top: string;
@@ -75,6 +76,7 @@ export class View3D {
   private machine: MachineScene | null = null;
   private machineProgram: Program | null = null;
   private machineStep: ProgramStep | null = null;
+  private tools: ToolLibrary | null = null;
 
   formatTag: (bendId: string) => { text: string; dir: number } = (id) => ({ text: id, dir: 0 });
   onBendHover: (id: string | null, x: number, y: number) => void = () => {};
@@ -219,7 +221,7 @@ export class View3D {
     }
     if (!this.machine || this.machineProgram !== program) {
       this.leaveMachine();
-      this.machine = new MachineScene(program, this.model.thickness);
+      this.machine = new MachineScene(program, this.model.thickness, this.tools);
       this.machineProgram = program;
       this.scene.add(this.machine.group);
       for (const tag of this.tags) tag.obj.visible = false;
@@ -254,6 +256,12 @@ export class View3D {
     if (q >= APPROACH) return top;
     const k = q / APPROACH;
     return top + PUNCH_LIFT * (1 - k * (2 - k));
+  }
+
+  /** Tool shapes from the BySoft library (used from the next program step shown). */
+  setToolLibrary(tools: ToolLibrary | null): void {
+    this.tools = tools;
+    this.machineProgram = null;
   }
 
   private leaveMachine(): void {
