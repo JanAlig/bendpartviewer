@@ -21,7 +21,7 @@ const distSeg = (p: number[], a: number[], b: number[]) => {
 };
 // Files whose finger Z values fit their contact points (the others carry
 // stop data from an older geometry or fingers on different edges).
-const LATERAL_EXACT = new Set(["Ash Pan.bendpart", "B04264pa.bendpart", "Designer_04.bendpart", "test2tools.bendpart", "test_5050x5.bendpart", "testll.bendpart"]);
+const LATERAL_EXACT = new Set(["Ash Pan.bendpart", "Designer_02.bendpart", "B04264pa.bendpart", "Designer_04.bendpart", "test2tools.bendpart", "test_5050x5.bendpart", "testll.bendpart"]);
 
 const dir = join(import.meta.dirname, "..", "samples");
 let failures = 0;

@@ -358,7 +358,8 @@ export class MachineScene {
     this.glass = new THREE.MeshPhysicalMaterial({ color: "#9fc4e8", metalness: 0, roughness: 0.05, transparent: true, opacity: 0.28, depthWrite: false, side: THREE.DoubleSide });
     this.mats.push(this.glass);
     this.ramMat = std("#3b4350", { metalness: 0.45, roughness: 0.45 });
-    this.fingerMat = std("#ff8a1f", { metalness: 0.25, roughness: 0.4, emissive: new THREE.Color("#ff6a00"), emissiveIntensity: 0.18 });
+    // Back-gauge fingers: always gold.
+    this.fingerMat = std("#e8b10e", { metalness: 0.85, roughness: 0.28, emissive: new THREE.Color("#7a5200"), emissiveIntensity: 0.22 });
 
     const xs = program.stations.flatMap((st) => [st.left, st.left + st.length]);
     this.bedLen = machine?.width ?? program.bedLength ?? (xs.length ? Math.max(...xs) + 300 : 2500);
@@ -707,16 +708,8 @@ export class MachineScene {
         // BySoft finger model (a, b, c) -> (x = c, y = b, z = -a); placed by its reference point.
         model = this.partMeshes(def.model, this.fingerMat, 0, 0, 0);
         // Colours by the model's shapes: stop nose orange, finger body steel, holder dark.
-        model.children.forEach((m, k) => {
-          const md = def.model.meshes[k];
-          const c = md?.color ?? null;
-          const mesh = m as THREE.Mesh;
-          if (md?.marked) mesh.material = this.fingerMat; // stop face (red in BySoft)
-          else if (c === null) mesh.material = this.steel; // finger body
-          else if (c < 0x011000) mesh.material = this.dark; // finger arm
-          else if (c > 0x012000) mesh.material = this.accent; // marker
-          else mesh.material = this.steel; // finger blocks
-        });
+        // The whole finger in gold, so the back gauge stands out.
+        model.children.forEach((m) => ((m as THREE.Mesh).material = this.fingerMat));
         const holder = new THREE.Group();
         holder.add(model);
         group.add(holder);
@@ -730,8 +723,8 @@ export class MachineScene {
           [0, -3], [0, nose], [-9, nose], [-9, nose + 16], [-22, nose + 16], [-30, nose + 26], [-70, nose + 26], [-70, -22], [-14, -22], [-8, -3],
         ];
         group.add(extrude(profile, -10, 10, this.fingerMat));
-        group.add(box(34, 60, 40, this.dark, 0, nose - 2, -90));
-        arm = box(26, 26, 1, this.steel, 0, nose - 10, 0);
+        group.add(box(34, 60, 40, this.fingerMat, 0, nose - 2, -90));
+        arm = box(26, 26, 1, this.fingerMat, 0, nose - 10, 0);
         group.add(arm);
         carriage.add(roundBox(110, 90, 130, 10, this.cover));
         carriage.children[0].position.set(0, 45 + 14, 0);
@@ -1003,12 +996,17 @@ export class MachineScene {
     g.fillStyle = "#fff";
     g.font = "800 64px Inter, 'Segoe UI', sans-serif";
     g.fillText(info.angle, 70, 112);
-    g.fillStyle = "#ff8a1f";
+    g.fillStyle = "#e8b10e";
     g.font = "800 52px Inter, 'Segoe UI', sans-serif";
     info.gauge.slice(0, 3).forEach((line, i) => g.fillText(line, 30, 200 + i * 64));
     g.fillStyle = "#c9d4e5";
     g.font = "600 26px Inter, 'Segoe UI', sans-serif";
     g.fillText(info.tools, 30, H - 40);
+    g.fillStyle = "#5d6b82";
+    g.font = "600 16px Inter, 'Segoe UI', sans-serif";
+    g.textAlign = "right";
+    g.fillText("developed by Jan Alig", W - 24, H - 12);
+    g.textAlign = "left";
     // Step bar.
     const n = Math.max(info.steps, 1);
     const w = (W - 60) / n;

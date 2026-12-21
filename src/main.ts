@@ -162,6 +162,7 @@ function shell(): string {
             <button class="btn" data-action="folder" data-desktop>${icon("folder", 16)}<span ${tr("openFolder")}></span></button>
           </div>
           <div class="recent" id="recent"></div>
+          <div class="credit">BPV · developed by Jan Alig</div>
           <div class="kbd-hints">
             <span><kbd>Ctrl</kbd> <kbd>O</kbd> <span ${tr("open")}></span></span>
             <span><kbd>←</kbd> <kbd>→</kbd> <span ${tr("prevNext")}></span></span>
@@ -177,6 +178,7 @@ function shell(): string {
     <span class="grow status-msg" id="status"></span>
     <span id="cursor"></span>
     <span id="hint"></span>
+    <span class="credit">developed by <b>Jan Alig</b></span>
   </footer>
 
   <div class="tooltip" id="tooltip"></div>
@@ -1045,7 +1047,7 @@ function openSettings(): void {
       <div class="field"><span>${t("angleMode")}</span>
         <div class="segmented"><button data-set="reverseAngleDisplay:false" class="${!s.reverseAngleDisplay ? "active" : ""}">${t("outsideAngle")}</button><button data-set="reverseAngleDisplay:true" class="${s.reverseAngleDisplay ? "active" : ""}">${t("insideAngle")}</button></div></div>
       ${platform.isDesktop ? `<div class="field"><span>${t("defaultFolder")}</span><div class="row"><input type="text" readonly value="${esc(s.defaultFolder)}" id="defFolder"/><button class="btn" data-pick-folder>${t("choose")}</button></div></div>` : ""}
-      ${platform.isDesktop ? `<div class="field"><span>${t("bysoftSystem")}</span><div class="row"><input type="text" id="bysoftDir" value="${esc(s.bysoftSystem)}" spellcheck="false"/><button class="btn" data-pick-bysoft>${t("choose")}</button></div><small class="field-note" id="bysoftNote"></small></div>` : ""}
+      ${platform.isDesktop ? `<div class="field"><span>${t("bysoftSystem")}</span><div class="field-stack"><div class="row"><input type="text" id="bysoftDir" value="${esc(s.bysoftSystem)}" spellcheck="false"/><button class="btn" data-pick-bysoft>${t("choose")}</button></div><small class="field-note" id="bysoftNote"></small></div></div>` : ""}
       ${sw("showTools", "showTools")}
       ${sw("invertBends", "invertBends")}
       ${sw("highlightRadii", "highlightRadii")}

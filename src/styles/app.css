@@ -1,6 +1,9 @@
 @import "@fontsource-variable/inter";
 
 :root {
+  /* Back gauge (fingers, X values): gold */
+  --gauge: #e8b10e;
+  --gauge-light: #f7d35c;
   --font: "Inter Variable", Inter, "Segoe UI", system-ui, -apple-system, sans-serif;
   --accent: #ef3340;
   --accent-strong: #ff4d59;
@@ -916,6 +919,27 @@ kbd {
   font-variant-numeric: tabular-nums;
 }
 
+.statusbar .credit {
+  color: var(--text-faint);
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+.statusbar .credit b {
+  color: var(--text-dim);
+}
+
+.brand small.credit {
+  color: var(--text-faint);
+}
+
+.drop-card .credit {
+  margin-top: 18px;
+  font-size: 12px;
+  color: var(--text-faint);
+}
+
 .statusbar .grow {
   flex: 1;
   overflow: hidden;
@@ -1390,14 +1414,14 @@ input[type="color"]::-webkit-color-swatch {
 }
 
 .prog-card.gauge .prog-big {
-  color: #ff8a1f;
+  color: var(--gauge);
 }
 
 .prog-mid {
   font-size: 20px;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
-  color: #ff8a1f;
+  color: var(--gauge);
 }
 
 .prog-sub {
@@ -1482,7 +1506,7 @@ svg.bed rect.part {
 }
 
 svg.bed .finger {
-  fill: #ff8a1f;
+  fill: var(--gauge);
 }
 
 svg.bed text {
@@ -1520,9 +1544,9 @@ svg.bed text {
 }
 
 .machine-tag.gauge {
-  background: #ff8a1f;
-  border-color: #ffb066;
-  color: #1a1206;
+  background: var(--gauge);
+  border-color: var(--gauge-light);
+  color: #1a1404;
   font-size: 15px;
 }
 
@@ -1784,7 +1808,7 @@ dialog.plan-dlg {
 
 .prog-big.sm {
   font-size: 24px;
-  color: #ff8a1f;
+  color: var(--gauge);
 }
 
 @media print {
@@ -1829,4 +1853,17 @@ dialog.plan-dlg {
 
 .workspace[data-mode="program"] .toolbar .prog-only {
   display: grid;
+}
+
+.field-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+  min-width: 0;
+}
+
+.field-stack .field-note {
+  margin-top: 0;
+  text-align: right;
 }

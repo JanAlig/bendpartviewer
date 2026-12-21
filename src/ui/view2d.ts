@@ -701,7 +701,7 @@ export class View2D {
       const k = ((p[0] - la[0]) * dx + (p[1] - la[1]) * dy) / (dl * dl);
       return [la[0] + dx * k, la[1] + dy * k];
     };
-    const gauge = "#ff8a1f";
+    const gauge = "#e8b10e";
     // One X dimension when all fingers have the same X / R, else one per finger.
     const sameX = fingers.every((f) => Math.abs(f.x! - fingers[0].x!) < 0.005 && Math.abs((f.r ?? 0) - (fingers[0].r ?? 0)) < 0.005);
     let dimDone = false;
@@ -734,8 +734,8 @@ export class View2D {
       dimDone = true;
       // X dimension: bend line -> stop, with the value from the machine program.
       ctx.save();
-      ctx.strokeStyle = accent;
-      ctx.fillStyle = accent;
+      ctx.strokeStyle = gauge;
+      ctx.fillStyle = gauge;
       ctx.lineWidth = 1.8;
       ctx.beginPath();
       ctx.moveTo(q[0], q[1]);
@@ -770,9 +770,9 @@ export class View2D {
       ctx.save();
       ctx.font = `800 ${this.opts.textSize + 4}px Inter, "Segoe UI", system-ui, sans-serif`;
       roundRect(ctx, mx - tw / 2, my - th / 2, tw, th, th / 2);
-      ctx.fillStyle = accent;
+      ctx.fillStyle = gauge;
       ctx.fill();
-      ctx.fillStyle = "#fff";
+      ctx.fillStyle = "#1a1404";
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
       ctx.fillText(text, mx, my + 0.5);

@@ -1,6 +1,9 @@
 # BPV 4 – Bendpart Viewer
 
 Desktop viewer for Bystronic `.bendpart` files – **Windows and Linux**.
+
+*developed by Jan Alig*
+
 2D flat pattern and folded 3D part side by side, with measuring tools, bend table and fold animation.
 
 *Deutsch weiter unten.*
