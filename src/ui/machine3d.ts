@@ -167,6 +167,8 @@ interface GaugePos {
   ref: number;
 }
 
+export type MachineDetail = "machine" | "tools" | "part";
+
 /** Text on the control pendant screen. */
 export interface ScreenInfo {
   step: number;
@@ -944,6 +946,24 @@ export class MachineScene {
       m.clipShadows = true;
       m.needsUpdate = true;
     }
+  }
+
+  /**
+   * How much of the machine is shown: everything, only the tools and the
+   * back-stop fingers, or nothing but the part.
+   */
+  setDetail(detail: MachineDetail): void {
+    const all = detail === "machine";
+    const tools = detail !== "part";
+    this.body.visible = all;
+    this.ram.visible = all;
+    this.crossbar.visible = all;
+    for (const u of this.units) {
+      u.carriage.visible = all;
+      u.group.visible = tools;
+    }
+    this.tooling.visible = tools;
+    this.punches.visible = tools;
   }
 
   /** Puts the punch tip at height `y` (machine frame); the ram and cylinder rods follow. */

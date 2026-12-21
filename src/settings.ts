@@ -25,6 +25,8 @@ export interface Settings {
   sidebarTab: "files" | "bends" | "info";
   /** BySoft system folder with the tool and machine library (read only). */
   bysoftSystem: string;
+  /** Program mode 3D: whole machine, tools and back stops, or the part only. */
+  machineDetail: "machine" | "tools" | "part";
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -50,6 +52,7 @@ export const DEFAULT_SETTINGS: Settings = {
   viewMode: "split",
   splitRatio: 0.5,
   sidebarTab: "files",
+  machineDetail: "machine",
   bysoftSystem: typeof navigator !== "undefined" && /windows/i.test(navigator.userAgent) ? "C:\\BystronicData\\BySoftCam\\System" : "",
 };
 
@@ -89,6 +92,8 @@ export function normalizeSettings(raw: unknown): Settings {
   pick("splitRatio");
   pick("sidebarTab");
   pick("bysoftSystem");
+  pick("machineDetail");
+  if (!["machine", "tools", "part"].includes(s.machineDetail)) s.machineDetail = "machine";
   if (Array.isArray(r.recent)) s.recent = r.recent.filter((x) => typeof x === "string").slice(0, 12);
   if (s.language !== "de" && s.language !== "en") s.language = "de";
   if (!["split", "2d", "3d", "program"].includes(s.viewMode)) s.viewMode = "split";

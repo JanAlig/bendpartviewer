@@ -125,7 +125,11 @@ function shell(): string {
           <button class="tool" data-action="front" ${tt("front")}>${icon("front")}</button>
           <button class="tool" data-action="top" ${tt("top")}>${icon("topView")}</button>
           <button class="tool" data-action="right" ${tt("right")}>${icon("right")}</button>
-          <button class="tool prog-only" data-action="overview" ${tt("overview")}>${icon("press")}</button>
+          <span class="sep prog-only"></span>
+          <button class="tool prog-only" data-action="detail" data-detail="machine" ${tt("detailMachine")}>${icon("press")}</button>
+          <button class="tool prog-only" data-action="detail" data-detail="tools" ${tt("detailTools")}>${icon("punch")}</button>
+          <button class="tool prog-only" data-action="detail" data-detail="part" ${tt("detailPart")}>${icon("cube")}</button>
+          <button class="tool prog-only" data-action="overview" ${tt("overview")}>${icon("fit")}</button>
           <span class="sep"></span>
           <button class="tool" data-action="edges" ${tt("edges")}>${icon("edges")}</button>
           <button class="tool" data-action="xray" ${tt("xray")}>${icon("xray")}</button>
@@ -640,6 +644,18 @@ function gaugeHtml(fingers: ProgramStep["fingers"]): string {
     .join("")}</div>`;
 }
 
+/** Program mode 3D: whole machine / tools and back stops / part only. */
+function setDetail(detail: Settings["machineDetail"]): void {
+  state.settings.machineDetail = detail;
+  saveSettings();
+  view3d.setMachineDetail(detail);
+  syncDetailButtons();
+}
+
+function syncDetailButtons(): void {
+  for (const b of document.querySelectorAll<HTMLElement>('[data-action="detail"]')) b.classList.toggle("active", b.dataset.detail === state.settings.machineDetail);
+}
+
 let planSetup: number | null = null;
 /** Setup plan dialog: segments per station, to scale, and as a table. */
 function openSetupPlan(setup?: number): void {
@@ -994,6 +1010,8 @@ function applySettings(): void {
   view3d.setEdges(s.showEdges);
   view3d.setTags(s.showBendTags);
   view3d.setProjection(s.projection);
+  view3d.setMachineDetail(s.machineDetail);
+  syncDetailButtons();
   $('[data-action="tags"]').classList.toggle("active", s.showBendTags);
   $('[data-action="ortho"]').classList.toggle("active", s.projection === "ortho");
   view3d.refreshTheme();
@@ -1043,6 +1061,7 @@ function openSettings(): void {
         <span><kbd>←</kbd> <kbd>→</kbd></span><span>${t("prevNext")}</span>
         <span><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> <kbd>4</kbd></span><span>${t("view2d")} / ${t("viewSplit")} / ${t("view3d")} / ${t("viewProgram")}</span>
         <span><kbd>←</kbd> <kbd>→</kbd> <kbd>Enter</kbd></span><span>${t("viewProgram")}: ${t("progPrev")} · ${t("progNext")}</span>
+        <span><kbd>V</kbd> <kbd>E</kbd></span><span>${t("detailCycle")} · ${t("setupPlanTitle")}</span>
         <span><kbd>F</kbd> <kbd>R</kbd></span><span>${t("fit")} · ${t("rotate")}</span>
         <span><kbd>M</kbd> <kbd>L</kbd> <kbd>Esc</kbd></span><span>${t("measurePoint")} · ${t("measureLine")}</span>
         <span><kbd>A</kbd> <kbd>Shift</kbd>+<kbd>A</kbd></span><span>${t("autoDim")} · ${t("nextRef")}</span>
@@ -1314,6 +1333,7 @@ function bindEvents(): void {
         case "shot3d": return exportImage("3d");
         case "exportDxf": return exportDxf();
         case "setupPlan": return openSetupPlan();
+        case "detail": return setDetail(actionEl.dataset.detail as Settings["machineDetail"]);
         case "stepPrev": return setStep(state.step - 1);
         case "stepNext": return setStep(state.step + 1, true);
       }
@@ -1427,6 +1447,10 @@ function bindEvents(): void {
     else if (key === "3") setViewMode("3d");
     else if (key === "4" || key === "p") setViewMode(inProgram() ? "split" : "program");
     else if (key === "e" && state.program?.stations.length) openSetupPlan();
+    else if (key === "v" && inProgram()) {
+      const order: Settings["machineDetail"][] = ["machine", "tools", "part"];
+      setDetail(order[(order.indexOf(state.settings.machineDetail) + 1) % 3]);
+    }
     else if (key === "f") {
       view2d.fit();
       view3d.frame(inProgram() ? "machine" : "iso");

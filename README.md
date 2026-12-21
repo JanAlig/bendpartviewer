@@ -36,7 +36,9 @@ BPV 4 is a complete rewrite with [Tauri](https://tauri.app) (Rust) and a web UI 
   The whole press brake is modelled (generic design, sized from the bed length): side frames, table,
   ram with hydraulic cylinders and clamps, back gauge with crossbar, carriages and fingers that drive
   to each step's position, control pendant showing the step, foot switch, safety laser, workshop floor.
-  3D toolbar: *whole machine* overview; the right-side view cuts the machine open at the part.
+  3D toolbar (or `V`): whole machine / part with tools and back stops / part only; *fit whole machine*;
+  the right-side view cuts the machine open at the part. With the BySoft system folder the real machine
+  (frames, ram with tool clamping, table, back-stop fingers) is read from `BendingMachines/`.
 - **Setup plan** (`E` or the button on the tool card): every tool setup to scale – stations, segments
   left to right with lengths, horns, extensions, positions from the left end of the bed, tool changer
   or manual – plus a table; printable. Only the setup of the current step is on the machine in 3D.
@@ -162,7 +164,9 @@ BPV 4 ist komplett neu gebaut mit [Tauri](https://tauri.app) (Rust) und einer We
   Grösse aus der Tischlänge): Ständer, Tisch, Oberwange mit Hydraulikzylindern und Klemmen, Hinteranschlag mit
   Traverse, Schlitten und Fingern, die pro Schritt auf ihre Position fahren, Bedienpult mit Schrittanzeige,
   Fussschalter, Lasersicherung, Hallenboden. 3D-Werkzeugleiste: *ganze Maschine*; die Seitenansicht schneidet
-  die Maschine beim Teil auf.
+  die Maschine beim Teil auf. Ansicht umschalten (Werkzeugleiste oder `V`): ganze Maschine / Teil mit Werkzeugen
+  und Anschlägen / nur Teil. Mit dem BySoft-Systemordner wird die echte Maschine (Ständer, Oberwange mit
+  Werkzeugklemmung, Tisch, Anschlagfinger) aus `BendingMachines/` gelesen.
 - **Einrichtplan** (`E` oder Knopf in der Werkzeug-Karte): jede Werkzeugeinrichtung massstäblich – Stationen,
   Segmente von links nach rechts mit Längen, Hörner, Verlängerungen, Positionen ab linkem Tischende,
   Werkzeugwechsler oder manuell – plus Tabelle, druckbar. In 3D steht nur die Einrichtung des aktuellen Schritts.

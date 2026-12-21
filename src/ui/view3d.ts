@@ -7,7 +7,7 @@ import { CSS2DObject, CSS2DRenderer } from "three/addons/renderers/CSS2DRenderer
 import { mergeVertices } from "three/addons/utils/BufferGeometryUtils.js";
 import type { FoldModel, GroupKind } from "../core/fold.ts";
 import { APPROACH, PUNCH_LIFT, type Program, type ProgramStep } from "../core/program.ts";
-import { MACHINE_TO_VIEW, MachineScene, type ScreenInfo } from "./machine3d.ts";
+import { MACHINE_TO_VIEW, MachineScene, type MachineDetail, type ScreenInfo } from "./machine3d.ts";
 import type { ToolLibrary } from "../core/tools.ts";
 import type { ExtensionDef, MachineDef } from "../core/machinelib.ts";
 
@@ -84,6 +84,7 @@ export class View3D {
   private machineStep: ProgramStep | null = null;
   private tools: ToolLibrary | null = null;
   private machineDef: MachineDef | null = null;
+  private detail: MachineDetail = "machine";
   private extensions: Map<string, ExtensionDef> | null = null;
 
   /** Text for the control pendant screen of a program step. */
@@ -321,10 +322,11 @@ export class View3D {
       this.machine = new MachineScene(program, this.model!.thickness, this.tools, this.machineDef, this.extensions);
       this.machineProgram = program;
       this.scene.add(this.machine.group);
+      this.machine.setDetail(this.detail);
       for (const tag of this.tags) tag.obj.visible = false;
       // Workshop haze: the floor fades out into the background.
       const light = document.documentElement.dataset.theme === "light";
-      this.scene.fog = new THREE.Fog(light ? "#e4e8ef" : "#151820", 9000, 26000);
+      this.scene.fog = this.detail === "machine" ? new THREE.Fog(light ? "#e4e8ef" : "#151820", 9000, 26000) : null;
       created = true;
     }
     if (this.machineStep !== step) {
@@ -362,6 +364,18 @@ export class View3D {
   setToolLibrary(tools: ToolLibrary | null): void {
     this.tools = tools;
     this.machineProgram = null;
+  }
+
+  /** Whole machine, tools and back stops only, or the part alone (program mode). */
+  setMachineDetail(detail: MachineDetail): void {
+    this.detail = detail;
+    if (this.machine) {
+      this.machine.setDetail(detail);
+      const light = document.documentElement.dataset.theme === "light";
+      this.scene.fog = detail === "machine" ? new THREE.Fog(light ? "#e4e8ef" : "#151820", 9000, 26000) : null;
+      this.updateStage();
+      this.needsRender = true;
+    }
   }
 
   /** Machine model and punch extensions from the BySoft library (null: generic machine). */
@@ -479,6 +493,7 @@ export class View3D {
       }
     }
     if (!this.machine && preset === "overview") preset = "iso";
+    if (this.machine && preset === "overview" && this.detail !== "machine") preset = "machine";
     this.root.updateMatrixWorld(true);
     const box = new THREE.Box3().setFromObject(this.root, true);
     if (preset === "overview" && this.machine) {
@@ -585,7 +600,10 @@ export class View3D {
   /** Ground shadow plane and shadow camera around the part. */
   private updateStage(): void {
     const box = new THREE.Box3().setFromObject(this.root);
-    if (this.machine) {
+    if (this.machine && this.detail !== "machine") {
+      this.machine.group.updateMatrixWorld(true);
+      box.expandByObject(this.machine.focus, true);
+    } else if (this.machine) {
       // Shadows over the whole machine.
       this.machine.group.updateMatrixWorld(true);
       this.machine.body.traverse((o) => {
@@ -605,10 +623,11 @@ export class View3D {
     const size = box.getSize(new THREE.Vector3());
     const center = box.getCenter(new THREE.Vector3());
     const r = Math.max(size.x, size.y, size.z, 1);
-    this.ground.visible = !this.machine;
+    const ownStage = !this.machine || this.detail !== "machine";
+    this.ground.visible = ownStage;
     this.ground.position.set(center.x, center.y, box.min.z - r * 0.004);
     this.ground.scale.set(r * 4, r * 4, 1);
-    this.floor.visible = !this.machine;
+    this.floor.visible = ownStage;
     this.floor.position.set(center.x, center.y, box.min.z - r * 0.006);
     this.floor.scale.set(r * 2.6, r * 2.6, 1);
     if (this.machine) this.sun.position.set(center.x - r * 0.35, center.y - r * 0.55, center.z + r * 0.9);
