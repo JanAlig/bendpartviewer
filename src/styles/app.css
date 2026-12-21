@@ -1552,3 +1552,14 @@ svg.bed text {
 .workspace[data-mode="program"] #legend3d {
   display: none;
 }
+
+.field-note {
+  display: block;
+  margin-top: 4px;
+  font-size: 11.5px;
+  color: var(--text-dim);
+}
+
+.field-note.bad {
+  color: #ffb300;
+}

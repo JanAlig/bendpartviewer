@@ -9,6 +9,19 @@
 import type { BendLink, FoldModel, Progress } from "./fold.ts";
 import { apply, compose, rotationAbout, translation, type Rigid, type Vec3 } from "./geom.ts";
 import type { Bend, GaugeFinger, Part, ProcessStep, ToolStation, Vec2 } from "./model.ts";
+import { dieOpening, type DieOpening } from "./tools.ts";
+
+/**
+ * Share of a step's progress `q` in which the punch only comes down onto the
+ * sheet; the bend itself happens in the rest, while the punch pushes the sheet
+ * into the die.
+ */
+export const APPROACH = 0.3;
+/** Punch opening above the sheet when the part is put in (mm). */
+export const PUNCH_LIFT = 70;
+
+/** Bend share of the step progress `q` (0 until the punch touches the sheet). */
+export const bendShare = (q: number) => Math.min(1, Math.max(0, (q - APPROACH) / (1 - APPROACH)));
 
 export interface MachineFinger extends GaugeFinger {
   /** Finger tip in machine coordinates. */
@@ -36,8 +49,15 @@ export interface ProgramStep {
   /** Progress of this bend before / after the step. */
   from: number;
   to: number;
-  /** Progress of all bends with this bend at `q` (between from and to). */
+  /**
+   * Progress of all bends at step progress `q`: 0..APPROACH the punch comes
+   * down (part unchanged), then the bend goes from `from` to `to`.
+   */
   progressAt(q: number): Progress;
+  /** Height of the punch tip (machine y) at `q`; null for flattening (hem close). */
+  punchAt(q: number): number | null;
+  /** Die opening, from the die name (null for flat / hemming dies). */
+  die: DieOpening | null;
   /** Part 3D coordinates -> machine coordinates, for this bend at `q`. */
   poseAt(q: number): Rigid;
   upperTool: string | null;
@@ -113,8 +133,10 @@ export function buildProgram(model: FoldModel): Program | null {
     const from = state.get(bend.id) ?? 0;
     const to = full > 1e-9 ? Math.min(dev / full, 1) : 1;
     const before = new Map(state);
-    const progressAt = (q: number): Progress => (l: BendLink) =>
-      l.bend.id === bend.id ? from + (to - from) * q : before.get(l.bend.id) ?? 0;
+    const progressAt = (q: number): Progress => {
+      const qb = bendShare(q);
+      return (l: BendLink) => (l.bend.id === bend.id ? from + (to - from) * qb : before.get(l.bend.id) ?? 0);
+    };
 
     // Bend-local frame in flat coordinates (parent side of the link).
     const n: Vec2 = link ? link.n : [0, 1];
@@ -157,11 +179,33 @@ export function buildProgram(model: FoldModel): Program | null {
     // Hem close: the larger side lies flat, the flange is pressed onto it.
     const tiltShare = hemClose ? (shorterSide(model, start, n) > 0 ? 0 : 1) : 0.5;
 
+    const lowerName = station?.lower ?? s.lowerTool ?? bend.lowerTool;
+    const die = dieOpening(lowerName, t);
+    // How deep the bend sits in the die: the flanges lie on the die shoulders
+    // (+/- V/2 at y = 0) and the punch tip touches the inside of the bend.
+    const sinkAt = (q: number): number => {
+      const th = link ? link.theta * (from + (to - from) * bendShare(q)) : 0;
+      if (!link || !die || hemClose || th <= 1e-6 || h <= 1e-9) return 0;
+      const ri = Math.max((2 * h) / th - link.neutral, 0);
+      const ro = ri + t;
+      const a = th / 2;
+      const half = die.v / 2;
+      const c = ro * Math.sin(a) < half ? ro * Math.cos(a) - (half - ro * Math.sin(a)) * Math.tan(a) : Math.sqrt(Math.max(ro * ro - half * half, 0));
+      return Math.max(ro - c, 0);
+    };
+    const punchAt = (q: number): number | null => {
+      if (hemClose || !die) return null;
+      const tip = t - sinkAt(q);
+      if (q >= APPROACH) return tip;
+      const k = q / APPROACH;
+      return tip + PUNCH_LIFT * (1 - k * (2 - k));
+    };
+
     const poseAt = (q: number): Rigid => {
       const tr = model.transformsAt(progressAt(q));
       const toLocal: Rigid = link ? invert(tr[link.parent]) : { r: [1, 0, 0, 0, 1, 0, 0, 0, 1], t: [0, 0, 0] };
       let m = compose(m0, toLocal);
-      const th = link ? link.theta * (from + (to - from) * q) : 0;
+      const th = link ? link.theta * (from + (to - from) * bendShare(q)) : 0;
       if (link && th > 1e-6 && h > 1e-9) {
         const neutralR = (2 * h) / th;
         const rho = Math.max(neutralR - link.neutral, 0) + t / 2;
@@ -173,7 +217,7 @@ export function buildProgram(model: FoldModel): Program | null {
         ];
         // Both flanges rise by half the angle (air bending); the arc rests on the die.
         m = compose(rotationAbout([0, rho, 0], ax, -th * tiltShare), m);
-        return compose(translation(off, t / 2, 0), m);
+        return compose(translation(off, t / 2 - sinkAt(q), 0), m);
       }
       // Flat at the bend: the middle of the bend zone over the die.
       const mid = apply(m0, start[0], start[1], 0);
@@ -207,6 +251,8 @@ export function buildProgram(model: FoldModel): Program | null {
       to,
       progressAt,
       poseAt,
+      punchAt,
+      die,
       upperTool: st?.upper ?? s.upperTool ?? bend.upperTool,
       lowerTool: st?.lower ?? s.lowerTool ?? bend.lowerTool,
       station: st,

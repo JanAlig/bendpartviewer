@@ -161,3 +161,22 @@ export async function onDesktopDrop(cb: (paths: string[]) => void, hover: (on: b
     }
   });
 }
+
+export interface LibraryFolder {
+  name: string;
+  files: string[];
+}
+
+/** Sub-folders and files of the BySoft system folder (listing only, nothing is opened). */
+export async function bysoftScan(root: string): Promise<LibraryFolder[]> {
+  if (!isDesktop || !root) return [];
+  return tauriInvoke<LibraryFolder[]>("bysoft_scan", { root });
+}
+
+/** One file of the BySoft system folder, read-only and without locking it. */
+export async function bysoftRead(root: string, rel: string): Promise<Uint8Array> {
+  const data = await tauriInvoke<ArrayBuffer | number[]>("bysoft_read", { root, rel });
+  return data instanceof ArrayBuffer ? new Uint8Array(data) : new Uint8Array(data);
+}
+
+export const isWindows = typeof navigator !== "undefined" && /windows/i.test(navigator.userAgent);

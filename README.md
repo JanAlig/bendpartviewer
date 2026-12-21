@@ -30,6 +30,10 @@ BPV 4 is a complete rewrite with [Tauri](https://tauri.app) (Rust) and a web UI 
   the press brake – die, punch, back-gauge fingers – and `Space` plays the bend; the right-side view
   (`3D → right`) shows the cross-section as at the machine. 2D shows the step numbers on the bend lines,
   the current bend and the fingers with the X dimension. `←` `→` / `Enter` go through the steps.
+  The bend animation is like at the machine: the punch comes down onto the sheet first, then pushes it
+  into the die between the shoulders.
+- **BySoft system folder** (settings, default `C:\BystronicData\BySoftCam\System`): tool library.
+  BPV only reads there – files are opened read-only with full sharing, never written or locked.
 - **Automatic dimensioning** (`A`): every bend is dimensioned from the edge it is gauged against at the
   press brake – a straight outer edge parallel to the bend that a back-gauge finger can reach, or the
   flange of a bend done earlier in the sequence. One dimension per bend plus the overall size;
@@ -140,7 +144,10 @@ BPV 4 ist komplett neu gebaut mit [Tauri](https://tauri.app) (Rust) und einer We
   Die 3D-Ansicht zeigt das Teil in der Abkantpresse – Matrize, Stempel, Anschlagfinger –, `Leertaste`
   spielt die Biegung ab; die Seitenansicht (3D → rechts) zeigt den Schnitt wie an der Maschine. In 2D
   stehen die Schrittnummern auf den Biegelinien, die aktuelle Biegung und die Finger mit dem X-Mass.
-  `←` `→` / `Enter` blättern durch die Schritte.
+  `←` `→` / `Enter` blättern durch die Schritte. Die Biegeanimation läuft wie an der Maschine: erst fährt
+  der Stempel aufs Blech, dann drückt er es zwischen den Matrizenschultern ins V.
+- **BySoft-Systemordner** (Einstellungen, Standard `C:\BystronicData\BySoftCam\System`): Werkzeugbibliothek.
+  BPV liest dort nur – Dateien werden schreibgeschützt und ohne Sperre geöffnet, nie geschrieben.
 - **Automatische Bemassung** (`A`): jede Biegung wird ab der Kante bemasst, an der sie an der Abkantpresse
   angelegt wird – eine gerade Aussenkante parallel zur Biegung, die der Hinteranschlag erreicht, oder der
   Schenkel einer in der Biegefolge früheren Biegung. Ein Mass pro Biegung plus Gesamtmasse; schräge

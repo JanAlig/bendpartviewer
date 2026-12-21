@@ -6,7 +6,7 @@ import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import { CSS2DObject, CSS2DRenderer } from "three/addons/renderers/CSS2DRenderer.js";
 import { mergeVertices } from "three/addons/utils/BufferGeometryUtils.js";
 import type { FoldModel, GroupKind } from "../core/fold.ts";
-import type { Program, ProgramStep } from "../core/program.ts";
+import { APPROACH, PUNCH_LIFT, type Program, type ProgramStep } from "../core/program.ts";
 import { MACHINE_TO_VIEW, MachineScene } from "./machine3d.ts";
 
 export interface View3DColors {
@@ -229,15 +229,31 @@ export class View3D {
       this.machine.setStep(step);
       this.machineStep = step;
     }
-    this.machine.setStroke(q);
     const p = step.poseAt(q);
     const r = p.r;
     const pose = new THREE.Matrix4().set(r[0], r[1], r[2], p.t[0], r[3], r[4], r[5], p.t[1], r[6], r[7], r[8], p.t[2], 0, 0, 0, 1);
     this.root.matrixAutoUpdate = false;
     this.root.matrix.multiplyMatrices(MACHINE_TO_VIEW, pose);
     this.root.updateMatrixWorld(true);
-    this.updatePositions(this.model.positionsAt(step.progressAt(q)), final);
+    const positions = this.model.positionsAt(step.progressAt(q));
+    this.updatePositions(positions, final);
+    this.machine.setPunch(step.punchAt(q) ?? this.flattenContact(positions, p.r, p.t, q));
     if (reframe) this.frame("machine", false);
+  }
+
+  /** Flattening tool (hem close): punch on the highest point of the part over the die. */
+  private flattenContact(positions: Float32Array[], r: number[], t: number[], q: number): number {
+    let top = this.model?.thickness ?? 0;
+    for (const a of positions)
+      for (let i = 0; i < a.length; i += 3) {
+        const z = r[6] * a[i] + r[7] * a[i + 1] + r[8] * a[i + 2] + t[2];
+        if (Math.abs(z) > 40) continue;
+        const y = r[3] * a[i] + r[4] * a[i + 1] + r[5] * a[i + 2] + t[1];
+        if (y > top) top = y;
+      }
+    if (q >= APPROACH) return top;
+    const k = q / APPROACH;
+    return top + PUNCH_LIFT * (1 - k * (2 - k));
   }
 
   private leaveMachine(): void {

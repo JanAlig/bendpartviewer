@@ -23,6 +23,8 @@ export interface Settings {
   viewMode: "split" | "2d" | "3d" | "program";
   splitRatio: number;
   sidebarTab: "files" | "bends" | "info";
+  /** BySoft system folder with the tool and machine library (read only). */
+  bysoftSystem: string;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -48,6 +50,7 @@ export const DEFAULT_SETTINGS: Settings = {
   viewMode: "split",
   splitRatio: 0.5,
   sidebarTab: "files",
+  bysoftSystem: typeof navigator !== "undefined" && /windows/i.test(navigator.userAgent) ? "C:\\BystronicData\\BySoftCam\\System" : "",
 };
 
 /** Accept settings from older versions (BPV v3 snake_case keys) too. */
@@ -85,6 +88,7 @@ export function normalizeSettings(raw: unknown): Settings {
   pick("viewMode");
   pick("splitRatio");
   pick("sidebarTab");
+  pick("bysoftSystem");
   if (Array.isArray(r.recent)) s.recent = r.recent.filter((x) => typeof x === "string").slice(0, 12);
   if (s.language !== "de" && s.language !== "en") s.language = "de";
   if (!["split", "2d", "3d", "program"].includes(s.viewMode)) s.viewMode = "split";

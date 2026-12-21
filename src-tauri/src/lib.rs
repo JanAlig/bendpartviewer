@@ -45,10 +45,29 @@ fn decode_bendpart(raw: Vec<u8>) -> Result<String, String> {
     Ok(text.trim_start_matches('\u{feff}').to_string())
 }
 
+/// Reads a file without ever locking it: read access only, and other programs
+/// (BySoft) may keep reading, writing, renaming or deleting it meanwhile.
+fn read_shared(path: &Path) -> std::io::Result<Vec<u8>> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_SHARE_READ: u32 = 0x1;
+        const FILE_SHARE_WRITE: u32 = 0x2;
+        const FILE_SHARE_DELETE: u32 = 0x4;
+        options.share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE);
+    }
+    let mut file = options.open(path)?;
+    let mut data = Vec::new();
+    file.read_to_end(&mut data)?;
+    Ok(data)
+}
+
 #[tauri::command]
 fn read_bendpart(path: String) -> Result<LoadedFile, String> {
     let p = PathBuf::from(&path);
-    let raw = fs::read(&p).map_err(|e| format!("{}: {}", path, e))?;
+    let raw = read_shared(&p).map_err(|e| format!("{}: {}", path, e))?;
     Ok(LoadedFile {
         name: p
             .file_stem()
@@ -90,6 +109,58 @@ fn list_folder(path: String) -> Result<Vec<FileEntry>, String> {
     }
     entries.sort_by_key(|e| e.name.to_lowercase());
     Ok(entries)
+}
+
+#[derive(Serialize)]
+struct LibraryFolder {
+    name: String,
+    files: Vec<String>,
+}
+
+/// Overview of the BySoft system folder (tools, back gauges, ...): the
+/// sub-folders and the files in them. Only lists, never opens a file.
+#[tauri::command]
+fn bysoft_scan(root: String) -> Result<Vec<LibraryFolder>, String> {
+    let mut out = Vec::new();
+    for entry in fs::read_dir(&root).map_err(|e| format!("{}: {}", root, e))? {
+        let Ok(entry) = entry else { continue };
+        let p = entry.path();
+        if !p.is_dir() {
+            continue;
+        }
+        let mut files: Vec<String> = fs::read_dir(&p)
+            .map(|rd| {
+                rd.filter_map(|e| e.ok())
+                    .filter(|e| e.path().is_file())
+                    .map(|e| e.file_name().to_string_lossy().to_string())
+                    .collect()
+            })
+            .unwrap_or_default();
+        files.sort_by_key(|f| f.to_lowercase());
+        out.push(LibraryFolder {
+            name: entry.file_name().to_string_lossy().to_string(),
+            files,
+        });
+    }
+    out.sort_by_key(|f| f.name.to_lowercase());
+    Ok(out)
+}
+
+/// Reads one file of the BySoft system folder, read-only and without locking.
+/// `rel` must stay inside `root`.
+#[tauri::command]
+fn bysoft_read(root: String, rel: String) -> Result<tauri::ipc::Response, String> {
+    let rel_path = Path::new(&rel);
+    if rel_path.is_absolute()
+        || rel_path
+            .components()
+            .any(|c| !matches!(c, std::path::Component::Normal(_)))
+    {
+        return Err(format!("invalid path: {}", rel));
+    }
+    let path = Path::new(&root).join(rel_path);
+    let data = read_shared(&path).map_err(|e| format!("{}: {}", path.display(), e))?;
+    Ok(tauri::ipc::Response::new(data))
 }
 
 fn settings_path(app: &AppHandle) -> Result<PathBuf, String> {
@@ -174,7 +245,9 @@ pub fn run() {
             save_settings,
             startup_path,
             is_dir,
-            write_file
+            write_file,
+            bysoft_scan,
+            bysoft_read
         ])
         .run(tauri::generate_context!())
         .expect("error while running BPV");
@@ -190,6 +263,15 @@ mod tests {
         let raw = fs::read(dir.join("test_5050x5.bendpart")).unwrap();
         let xml = decode_bendpart(raw).unwrap();
         assert!(xml.contains("<BendPart"));
+    }
+
+    #[test]
+    fn reads_shared_and_rejects_escapes() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../samples");
+        assert!(read_shared(&dir.join("test_5050x5.bendpart")).unwrap().len() > 100);
+        let root = dir.to_string_lossy().to_string();
+        assert!(bysoft_read(root.clone(), "../package.json".into()).is_err());
+        assert!(bysoft_read(root, "test_5050x5.bendpart".into()).is_ok());
     }
 
     #[test]

@@ -773,6 +773,7 @@ function openSettings(): void {
       <div class="field"><span>${t("angleMode")}</span>
         <div class="segmented"><button data-set="reverseAngleDisplay:false" class="${!s.reverseAngleDisplay ? "active" : ""}">${t("outsideAngle")}</button><button data-set="reverseAngleDisplay:true" class="${s.reverseAngleDisplay ? "active" : ""}">${t("insideAngle")}</button></div></div>
       ${platform.isDesktop ? `<div class="field"><span>${t("defaultFolder")}</span><div class="row"><input type="text" readonly value="${esc(s.defaultFolder)}" id="defFolder"/><button class="btn" data-pick-folder>${t("choose")}</button></div></div>` : ""}
+      ${platform.isDesktop ? `<div class="field"><span>${t("bysoftSystem")}</span><div class="row"><input type="text" id="bysoftDir" value="${esc(s.bysoftSystem)}" spellcheck="false"/><button class="btn" data-pick-bysoft>${t("choose")}</button></div><small class="field-note" id="bysoftNote"></small></div>` : ""}
       ${sw("showTools", "showTools")}
       ${sw("invertBends", "invertBends")}
       ${sw("highlightRadii", "highlightRadii")}
@@ -822,6 +823,16 @@ function openSettings(): void {
       }
       return;
     }
+    if (target.closest("[data-pick-bysoft]")) {
+      const folder = await platform.pickFolder(state.settings.bysoftSystem || undefined);
+      if (folder) {
+        state.settings.bysoftSystem = folder;
+        saveSettings();
+        $<HTMLInputElement>("#bysoftDir").value = folder;
+        checkBysoft();
+      }
+      return;
+    }
     if (target.closest("[data-reset]")) {
       const keep = { recent: state.settings.recent, lastFolder: state.settings.lastFolder };
       state.settings = { ...DEFAULT_SETTINGS, ...keep };
@@ -833,6 +844,13 @@ function openSettings(): void {
   };
   dlg.oninput = (e) => {
     const input = e.target as HTMLInputElement;
+    if (input.id === "bysoftDir") {
+      state.settings.bysoftSystem = input.value.trim();
+      saveSettings();
+      clearTimeout(bysoftTimer);
+      bysoftTimer = window.setTimeout(checkBysoft, 400);
+      return;
+    }
     const key = input.dataset.key as keyof Settings | undefined;
     if (!key) return;
     const value = input.type === "checkbox" ? input.checked : input.value;
@@ -843,6 +861,20 @@ function openSettings(): void {
     if (key === "highlightRadii") openSettings();
   };
   if (!dlg.open) dlg.showModal();
+  checkBysoft();
+}
+
+let bysoftTimer = 0;
+/** Shows in the settings what the BySoft system folder contains. */
+async function checkBysoft(): Promise<void> {
+  const note = document.querySelector<HTMLElement>("#bysoftNote");
+  if (!note) return;
+  const dirs = await platform.bysoftScan(state.settings.bysoftSystem).catch(() => []);
+  const count = (name: string) => dirs.find((d) => d.name.toLowerCase() === name)?.files.length ?? 0;
+  const upper = count("uppertools");
+  const lower = count("lowertools");
+  note.textContent = upper + lower ? t("bysoftFound", { upper, lower }) : t("bysoftMissing");
+  note.classList.toggle("bad", !(upper + lower));
 }
 
 // ---------------------------------------------------------------------------

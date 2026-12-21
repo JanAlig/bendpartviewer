@@ -10,25 +10,14 @@ import { CSS2DObject } from "three/addons/renderers/CSS2DRenderer.js";
 import type { Program, ProgramStep } from "../core/program.ts";
 import type { ToolStation } from "../core/model.ts";
 import { fmt } from "../i18n.ts";
+import { dieOpening } from "../core/tools.ts";
 
 /** Machine -> view coordinates. */
 export const MACHINE_TO_VIEW = new THREE.Matrix4().set(1, 0, 0, 0, 0, 0, -1, 0, 0, 1, 0, 0, 0, 0, 0, 1);
 
 const DIE_H = 70;
 const PUNCH_H = 110;
-const LIFT = 70; // punch opening above the sheet before the stroke
 
-/** V opening and die angle from a die name such as "V10-30" or "V32-30-100". */
-export function dieOpening(name: string | null, thickness: number): { v: number; angle: number } | null {
-  const m = name ? /V\s*(\d+(?:[.,]\d+)?)(?:\s*-\s*(\d+))?/i.exec(name) : null;
-  if (m) {
-    const v = Number(m[1].replace(",", "."));
-    const angle = m[2] ? Number(m[2]) : 88;
-    if (v > 0 && v <= 250) return { v, angle: angle > 0 && angle < 180 ? angle : 88 };
-    return null; // flattening / hemming die
-  }
-  return { v: Math.max(6, thickness * 8), angle: 88 };
-}
 
 /** Extrudes a cross-section (machine z, y) along the bed from x0 to x1. */
 function extrude(profile: [number, number][], x0: number, x1: number, mat: THREE.Material): THREE.Mesh {
@@ -214,11 +203,9 @@ export class MachineScene {
     }
   }
 
-  /** Punch stroke for the step progress q (0 = open, then down on the sheet). */
-  setStroke(q: number): void {
-    const k = Math.min(1, Math.max(0, q / 0.15));
-    const e = 1 - (1 - k) * (1 - k);
-    this.punches.position.set(0, this.thickness + LIFT * (1 - e), 0);
+  /** Puts the punch tip at height `y` (machine frame). */
+  setPunch(y: number): void {
+    this.punches.position.set(0, y, 0);
   }
 
   private addLabel(text: string, cls: string, at: [number, number, number], parent: THREE.Object3D, anchorY: number): void {
