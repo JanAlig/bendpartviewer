@@ -1,5 +1,5 @@
 // Press brake scene for the bend program: the machine (side frames, table,
-// ram with hydraulic cylinders, back gauge, control pendant, safety laser),
+// ram with hydraulic cylinders, back gauge, control pendant),
 // the tools of the current setup and the back-gauge fingers. A generic
 // press brake, sized from the bed length of the machine in the file.
 //
@@ -321,7 +321,6 @@ export class MachineScene {
   private crossbar!: THREE.Group;
   private screenCtx: CanvasRenderingContext2D;
   private screenTex: THREE.CanvasTexture;
-  private laser!: THREE.Mesh;
   private punchTop = PUNCH_H;
   private dieBottom = DIE_H;
   private dieTop = DIE_H;
@@ -398,7 +397,7 @@ export class MachineScene {
    * Machine part model -> machine frame: x = c + ox, y = b + oy, z = -(a + oa).
    * Flat (CAD-like) shading, transparent shapes as glass.
    */
-  private partMeshes(part: PartDef, mat: THREE.Material, ox: number, oy: number, oa: number): THREE.Group {
+  private partMeshes(part: PartDef, mat: THREE.Material, ox: number, oy: number, oa: number, len = 0, cast = true): THREE.Group {
     const g = new THREE.Group();
     const m = new THREE.Matrix4().set(0, 0, 1, ox, 0, 1, 0, oy, -1, 0, 0, -oa, 0, 0, 0, 1);
     for (const md of part.meshes) {
@@ -409,8 +408,18 @@ export class MachineScene {
       geo.dispose();
       flat.computeVertexNormals();
       const mesh = new THREE.Mesh(flat, md.transparency > 0 ? this.glass : mat);
-      mesh.castShadow = md.transparency === 0;
+      mesh.castShadow = cast && md.transparency === 0;
       mesh.receiveShadow = true;
+      g.add(mesh);
+    }
+    if (!part.meshes.length && part.contour.length > 2 && len > 0) {
+      // Only a 2D contour (a, b): extrude it along the bed. extrude() maps
+      // profile (z, y) to the machine frame; the group matrix maps (a, b, c) again,
+      // so build it directly in model coordinates: profile z = -a.
+      const mesh = extrude(part.contour.map(([a, b]) => [-a, b] as [number, number]), 0, len, mat);
+      // The shape is (u = a, v = b), extruded along w = c: model coordinates as they are.
+      mesh.matrix.identity();
+      mesh.castShadow = cast;
       g.add(mesh);
     }
     g.matrixAutoUpdate = false;
@@ -418,47 +427,53 @@ export class MachineScene {
     return g;
   }
 
-  /** Extrudes a contour (a, b) along the bed from x0 to x1 (machine frame, z = -(a + oa), y = b + oy). */
-  private contourMesh(contour: [number, number][], x0: number, x1: number, oy: number, oa: number, mat: THREE.Material): THREE.Mesh {
-    const mesh = extrude(contour.map(([a, b]) => [-(a + oa), b + oy] as [number, number]), x0, x1, mat);
-    return mesh;
-  }
-
+  /**
+   * The machine from its BySoft parts, put together by their contact points:
+   * die on the table, table on the lower part, lower part on the floor, side
+   * frames on the floor, upper part on the frames. The ram hangs on the punch.
+   */
   private buildRealBody(def: MachineDef): void {
     const L = def.width;
     const b = this.body;
     b.add(this.standing);
-    const st = this.standing;
-    // Table top at y = 0 of the standing group (the group moves down by the die height).
-    const tableH = def.table?.lowerContact ? -def.table.lowerContact[1] : def.table?.height ?? 145;
-    const lowerTop = def.lower?.upperContact ?? [-75, 830];
-    const floor = -(tableH + lowerTop[1]);
-    const oa = -lowerTop[0]; // lower part and frames: depth shift to the die centre
-    if (def.table?.contour.length) {
-      const ta = def.table.upperContact?.[0] ?? 0;
-      st.add(this.contourMesh(def.table.contour as [number, number][], 0, def.table.depth ?? L, 0, -ta, this.steel));
+    const st = this.standing; // table top at y = 0; moved down by the die height per setup
+    type P = [number, number];
+    const T = def.table;
+    const tu: P = T?.upperContact ?? [0, 0];
+    const tl: P = T?.lowerContact ?? [tu[0], tu[1] - (T?.height ?? 145)];
+    // Depth d (towards the back) and height y of a point in the standing frame.
+    const tableBottom = { d: tl[0] - tu[0], y: tl[1] - tu[1] };
+    if (T) st.add(this.partMeshes(T, this.steel, 0, -tu[1], -tu[0], T.depth && T.depth > 0 ? T.depth : L, false));
+    const Lw = def.lower;
+    const lu: P = Lw?.upperContact ?? [tl[0], Lw ? Lw.max[1] : 0];
+    const ll: P = Lw?.lowerContact ?? [lu[0], Lw ? Lw.min[1] : -830];
+    const lowerOff = { d: -lu[0] + tableBottom.d, y: -lu[1] + tableBottom.y };
+    if (Lw) st.add(this.partMeshes(Lw, this.cover, 0, lowerOff.y, lowerOff.d, L, false));
+    const floor = { d: ll[0] + lowerOff.d, y: ll[1] + lowerOff.y };
+    // Side frames: the left one's back cover reaches over to the right frame.
+    const sfw = def.sideFrameWidth;
+    const span = def.left ? Math.max(def.left.max[2] - sfw, sfw) : L - 2 * def.cylinderOffset - sfw;
+    const leftX = (L - span - sfw) / 2;
+    const rightX = leftX + span;
+    let strutTop = { d: floor.d - 117.5, y: floor.y + 3315 };
+    for (const [part, x] of [[def.left, leftX], [def.right, rightX]] as const) {
+      if (!part) continue;
+      const sl: P = part.lowerContact ?? [0, 0];
+      const su: P = part.upperContact ?? [sl[0], part.max[1]];
+      st.add(this.partMeshes(part, this.paint, x, floor.y - sl[1], floor.d - sl[0], sfw, false));
+      strutTop = { d: floor.d - sl[0] + su[0], y: floor.y - sl[1] + su[1] };
     }
-    if (def.lower) st.add(this.partMeshes(def.lower, this.cover, 0, floor, oa));
-    const leftX = def.cylinderOffset;
-    const rightX = L - def.cylinderOffset - def.sideFrameWidth;
-    if (def.left) st.add(this.partMeshes(def.left, this.paint, leftX, floor, oa));
-    if (def.right) st.add(this.partMeshes(def.right, this.paint, rightX, floor, oa));
     if (def.upper) {
-      const uc = def.left?.upperContact ?? [-117.5, 3315];
-      st.add(this.partMeshes(def.upper, this.cover, leftX, floor + uc[1], oa + uc[0]));
+      const ul: P = def.upper.lowerContact ?? [0, 0];
+      st.add(this.partMeshes(def.upper, this.cover, leftX, strutTop.y - ul[1], strutTop.d - ul[0], span + sfw, false));
     }
     // Ram (moves with the punches; y = 0 at the clamp line = top of the punch).
-    if (def.beam) this.ramInner.add(this.partMeshes(def.beam, this.ramMat, 0, 0, 0));
-
+    if (def.beam) {
+      const bl: P = def.beam.lowerContact ?? [0, 0];
+      this.ramInner.add(this.partMeshes(def.beam, this.ramMat, 0, -bl[1], -bl[0], L));
+    }
     // Floor and safety marking, foot switch, pendant (not part of the BySoft model).
-    this.buildSurroundings(L, floor, st);
-    // Safety laser below the punch tip.
-    const laserMat = new THREE.MeshBasicMaterial({ color: "#ff2a2a", transparent: true, opacity: 0.55, depthWrite: false });
-    this.mats.push(laserMat);
-    this.laser = new THREE.Mesh(new THREE.CylinderGeometry(0.9, 0.9, L, 8), laserMat);
-    this.laser.rotation.z = Math.PI / 2;
-    this.laser.position.set(L / 2, -8, 8);
-    this.ram.add(this.laser);
+    this.buildSurroundings(L, floor.y, st);
   }
 
   /** Workshop floor with safety marking, foot switch and control pendant. */
@@ -622,18 +637,6 @@ export class MachineScene {
       r.add(box(160, 220, 150, this.dark, x, clampLine + 48 + RAM_H - 110, 0));
     }
 
-    // Safety laser below the punch tip (emitter / receiver at the ram ends).
-    const laserMat = new THREE.MeshBasicMaterial({ color: "#ff2a2a", transparent: true, opacity: 0.55, depthWrite: false });
-    this.mats.push(laserMat);
-    this.laser = new THREE.Mesh(new THREE.CylinderGeometry(0.9, 0.9, L + 2 * FRAME_GAP - 120, 8), laserMat);
-    this.laser.rotation.z = Math.PI / 2;
-    this.laser.position.set(L / 2, -8, 8);
-    this.ram.add(this.laser);
-    for (const x of [-FRAME_GAP + 60, L + FRAME_GAP - 60]) {
-      this.ram.add(box(50, 120, 60, this.dark, x, 40, 8));
-      this.ram.add(box(52, 14, 62, this.accent, x, -12, 8));
-    }
-
     // Back-gauge guide rails along X (in the frames, behind the table).
     for (const x of [-FRAME_GAP + 50, L + FRAME_GAP - 50]) {
       b.add(box(80, 70, -FRAME_BACK - 120, this.paint, x, GAUGE_Y - 75, (FRAME_BACK + 120) / 2 - 60));
@@ -703,9 +706,11 @@ export class MachineScene {
         model = this.partMeshes(def.model, this.fingerMat, 0, 0, 0);
         // Colours by the model's shapes: stop nose orange, finger body steel, holder dark.
         model.children.forEach((m, k) => {
-          const c = def.model.meshes[k]?.color ?? null;
+          const md = def.model.meshes[k];
+          const c = md?.color ?? null;
           const mesh = m as THREE.Mesh;
-          if (c === null) mesh.material = this.fingerMat; // stop segment
+          if (md?.marked) mesh.material = this.fingerMat; // stop face (red in BySoft)
+          else if (c === null) mesh.material = this.steel; // finger body
           else if (c < 0x011000) mesh.material = this.dark; // finger arm
           else if (c > 0x012000) mesh.material = this.accent; // marker
           else mesh.material = this.steel; // finger blocks
@@ -766,6 +771,21 @@ export class MachineScene {
     this.placeGauge(pos);
   }
 
+  /**
+   * Reference point of a finger that touches the sheet. Points far back on the
+   * finger (e.g. the support on top of it) are no stop for the edge: the
+   * nearest stop face at the same height is used instead.
+   */
+  private contactRef(u: FingerUnit, index: number): { a: number; b: number; c: number } {
+    const refs = u.def?.refs ?? [];
+    const r = refs[index] ?? refs[0];
+    if (!r) return { a: 0, b: 0, c: 0 };
+    if (r.stop || r.a <= 60) return r;
+    const stops = refs.filter((x) => x.stop);
+    if (!stops.length) return r;
+    return stops.reduce((best, x) => (Math.abs(x.b - r.b) < Math.abs(best.b - r.b) ? x : best), stops[0]);
+  }
+
   private placeGauge(pos: GaugePos[]): void {
     if (this.units.some((u) => u.def)) {
       // Real fingers: the reference point sits at (Z, R, -X); the bridge is behind the longest finger.
@@ -773,7 +793,7 @@ export class MachineScene {
       let height = 0;
       pos.forEach((p, i) => {
         const u = this.units[i];
-        const ref = u.def?.refs[p.ref] ?? u.def?.refs[0] ?? { a: 0, b: 0, c: 0 };
+        const ref = this.contactRef(u, p.ref);
         u.group.position.set(p.z, p.r, -p.x);
         u.model?.parent?.position.set(-ref.c, -ref.b, ref.a);
         if (u.def) {
@@ -786,7 +806,7 @@ export class MachineScene {
       this.crossbar.position.set(0, height, -back - 55);
       pos.forEach((p, i) => {
         const u = this.units[i];
-        const ref = u.def?.refs[p.ref] ?? { c: 0 };
+        const ref = this.contactRef(u, p.ref);
         const w = u.def ? u.def.model.max[2] - u.def.model.min[2] : 0;
         u.carriage.position.set(p.z - ref.c + w / 2, height + 70, -back - 55);
       });

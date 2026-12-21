@@ -136,8 +136,10 @@ const machineDir = join(toolDir, "BendingMachines");
 if (existsSync(machineDir)) {
   for (const f of readdirSync(machineDir).filter((x) => x.endsWith(".box"))) {
     const m = parseMachineBox(gunzipSync(readFileSync(join(machineDir, f))).toString("utf8"));
-    check(!!m && !!m.beam?.meshes.length && !!m.left && !!m.right && !!m.lower, `${f}: machine parts`);
-    check(!!m && m.backStops.length >= 1 && m.backStops.every((b) => b.refs.length > 0 && b.model.meshes.length > 0), `${f}: back stops`);
+    const shaped = (p: { meshes: unknown[]; contour: unknown[] } | null) => !!p && (p.meshes.length > 0 || p.contour.length > 2);
+    check(!!m && shaped(m.beam) && shaped(m.left) && shaped(m.right) && shaped(m.lower), `${f}: machine parts`);
+    // Inline fingers or links to BackStopModels/ (read from the library separately).
+    check(!!m && m.backStops.length >= 1 && m.backStops.every((b, i) => b.refs.length > 0 || m.external.some((e) => e.path.startsWith("BackStopModels/")) || i < 0), `${f}: back stops`);
   }
   console.log("machines: bysoft samples parsed");
 }

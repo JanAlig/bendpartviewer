@@ -802,12 +802,20 @@ async function loadTools(part: Part): Promise<void> {
   );
   // Machine (frames, ram, table, back stops) and punch extensions.
   let machine: MachineDef | null = null;
-  if (part.machine) {
-    machine = machineCache.get(part.machine) ?? null;
-    if (!machine && !machineCache.has(part.machine)) {
-      const xml = await read(machinePath(part.machine));
+  // Dev: ?machine=<name> tries another machine of the library.
+  const machineName = (import.meta.env.DEV && new URLSearchParams(location.search).get("machine")) || part.machine;
+  if (machineName) {
+    machine = machineCache.get(machineName) ?? null;
+    if (!machine && !machineCache.has(machineName)) {
+      const xml = await read(machinePath(machineName));
       machine = xml ? parseMachineBox(xml) : null;
-      machineCache.set(part.machine, machine);
+      // Parts in separate library files (e.g. back-stop fingers).
+      for (const ext of machine?.external ?? []) {
+        const x = await read(ext.path);
+        if (x) ext.apply(x);
+      }
+      if (machine) machine.backStops = machine.backStops.filter((b) => b.model.meshes.length || b.model.contour.length);
+      machineCache.set(machineName, machine);
     }
   }
   const exts = new Map<string, ExtensionDef>();

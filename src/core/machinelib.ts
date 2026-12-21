@@ -19,6 +19,8 @@ export interface MeshDef {
   /** 0 = opaque, 0.5 = glass. */
   transparency: number;
   color: number | null;
+  /** Shape marked red in the model (the stop face of a finger). */
+  marked: boolean;
 }
 
 export interface PartDef {
@@ -60,6 +62,11 @@ export interface MachineDef {
   left: PartDef | null;
   right: PartDef | null;
   backStops: BackStopDef[];
+  /**
+   * Parts kept in separate library files (box://System/... links): relative
+   * path and a callback that fills the part in once the file is read.
+   */
+  external: { path: string; apply: (xml: string) => void }[];
 }
 
 const num = (v: string | undefined): number | null => {
@@ -111,9 +118,26 @@ function meshesOf(vr: XmlNode | null): MeshDef[] {
       index: Uint32Array.from(idx),
       transparency: tr > 0 ? tr : 0,
       color: dc && dc !== "0" ? parseInt(dc, 16) : null,
+      marked: (shape.attrs.SpecularColor ?? "").toLowerCase() === "ff0000",
     });
   }
   return out;
+}
+
+/** "box://System/BackStopModels/XPERT40-Z1#guid" -> "BackStopModels/XPERT40-Z1.box". */
+export function libraryPath(uri: string): string | null {
+  const m = /^box:\/\/System\/(.+?)(?:#.*)?$/.exec(uri);
+  if (!m) return null;
+  return `${m[1].split("/").map((p) => decodeURIComponent(p)).join("/")}.box`;
+}
+
+function refsOf(node: XmlNode | null): BackStopRef[] {
+  return children(child(node, "ReferencePoints"), "BackStopReferencePoint").map((r) => ({
+    a: num(r.attrs.OffsetX) ?? 0,
+    b: num(r.attrs.OffsetY) ?? 0,
+    c: num(r.attrs.OffsetZ) ?? 0,
+    stop: r.attrs.Type === "Stop",
+  }));
 }
 
 function partOf(node: XmlNode | null, byId: Map<string, XmlNode>): PartDef | null {
@@ -164,18 +188,29 @@ export function parseMachineBox(xml: string): MachineDef | null {
   }
   const a = root.attrs;
   const backStops: BackStopDef[] = [];
+  const external: MachineDef["external"] = [];
   for (const bs of children(child(root, "BackStops"), "BackStop")) {
-    const modelNode = child(bs, "Model");
-    const model = partOf(modelNode, byId);
-    if (!model) continue;
-    const refs = children(child(modelNode, "ReferencePoints"), "BackStopReferencePoint").map((r) => ({
-      a: num(r.attrs.OffsetX) ?? 0,
-      b: num(r.attrs.OffsetY) ?? 0,
-      c: num(r.attrs.OffsetZ) ?? 0,
-      stop: r.attrs.Type === "Stop",
-    }));
+    let modelNode = child(bs, "Model");
+    if (modelNode?.attrs.ref && byId.has(modelNode.attrs.ref)) modelNode = byId.get(modelNode.attrs.ref)!;
     const axes = children(child(bs, "Axes"), "LinearContinuousAxis").map((x) => x.attrs.AxisName ?? "");
-    backStops.push({ model, refs, axes });
+    const model = partOf(modelNode, byId);
+    if (model) {
+      backStops.push({ model, refs: refsOf(modelNode), axes });
+      continue;
+    }
+    // Finger model in BackStopModels/: filled in when that file is read.
+    const path = modelNode?.attrs.uri ? libraryPath(modelNode.attrs.uri) : null;
+    if (!path) continue;
+    const slot = backStops.length;
+    backStops.push({ model: { name: "", meshes: [], contour: [], upperContact: null, lowerContact: null, depth: null, height: null, min: [0, 0, 0], max: [0, 0, 0] }, refs: [], axes });
+    external.push({
+      path,
+      apply: (xml) => {
+        const r = parseXml(xml).children.find((c) => c.tag === "BackStopModel");
+        const m = partOf(r ?? null, new Map());
+        if (r && m) backStops[slot] = { model: m, refs: refsOf(r), axes };
+      },
+    });
   }
   return {
     name: a.Name ?? "",
@@ -189,6 +224,7 @@ export function parseMachineBox(xml: string): MachineDef | null {
     left: partOf(child(root, "LeftSideStrut"), byId),
     right: partOf(child(root, "RightSideStrut"), byId),
     backStops,
+    external,
   };
 }
 
