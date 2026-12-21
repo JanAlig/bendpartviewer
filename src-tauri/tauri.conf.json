@@ -31,6 +31,7 @@
     "active": true,
     "targets": ["nsis", "msi", "appimage", "deb", "rpm"],
     "publisher": "Jan Alig",
+    "copyright": "Copyright © 2026 Jan Alig",
     "category": "Utility",
     "shortDescription": "Viewer for Bystronic .bendpart files",
     "longDescription": "BPV shows Bystronic .bendpart files as 2D flat pattern and folded 3D part, with measuring tools, bend table and fold animation.",

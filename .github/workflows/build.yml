@@ -41,7 +41,7 @@ jobs:
         if: matrix.name == 'linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf rpm
+          sudo apt-get install -y build-essential pkg-config libdbus-1-dev libssl-dev libxdo-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf rpm
 
       - uses: actions/setup-node@v4
         with:
@@ -63,7 +63,7 @@ jobs:
         with:
           tagName: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
           releaseName: "BPV ${{ github.ref_name }}"
-          releaseBody: "Windows: BPV_*_x64-setup.exe (Installer) oder .msi · Linux: .AppImage (portabel), .deb (Debian/Ubuntu), .rpm (Fedora/openSUSE)"
+          releaseBody: "Windows: BPV_*_x64-setup.exe (Installer) oder .msi · Linux: .AppImage (portabel), .deb (Debian/Ubuntu/Mint), .rpm (Fedora/openSUSE). Anleitung: docs/ANLEITUNG.md · developed by Jan Alig"
           releaseDraft: true
 
       - uses: actions/upload-artifact@v4
